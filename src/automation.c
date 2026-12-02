@@ -855,6 +855,16 @@ cmd_info(void)
         sb_printf(&resp, "}");
         first = 0;
     }
+    sb_printf(&resp, "],\"network\":[");
+    first = 1;
+    for (int i = 0; i < NET_CONF_MAX; i++) {
+        if (net_cards_conf[i].device_num == 0)
+            continue;
+        sb_printf(&resp, "%s{\"card\":%d,\"device\":", first ? "" : ",", i);
+        sb_json_string(&resp, network_card_get_internal_name(net_cards_conf[i].device_num));
+        sb_printf(&resp, ",\"connected\":%s}", network_is_connected(i) ? "true" : "false");
+        first = 0;
+    }
     sb_printf(&resp, "]");
 #ifdef USE_GDBSTUB
     sb_printf(&resp, ",\"gdbstub_port\":%d", gdbstub_port);
@@ -876,7 +886,11 @@ static void
 sb_indicator(strbuf_t *sb, int *first, indicator_kind_t kind, const char *name, int index, const char *bus)
 {
     const uint32_t st  = indicator_get(kind, index);
-    const uint32_t acc = indicator_take_automation(kind, index, IND_ACCESS);
+    uint32_t       acc = indicator_take_automation(kind, index, IND_ACCESS);
+
+    /* An unplugged cable carries nothing, even a blink latched before. */
+    if ((kind == IND_NETWORK) && (st & IND_EMPTY))
+        acc = 0;
 
     sb_printf(sb, "%s{\"kind\":\"%s\",\"index\":%d", *first ? "" : ",", name, index);
     if (bus)
@@ -2770,6 +2784,21 @@ handle_request(char *line)
             }
         } else
             respond_error("usage: fdd load <drive> <path> | fdd eject <drive>");
+    } else if (!strcmp(argv[0], "net") && (argc >= 3) && (argc <= 4) && !strcmp(argv[1], "connect")) {
+        /* net connect <card> [on|off]: the cable, as the network menu's "Connected" */
+        char *end;
+        long  id = strtol(argv[2], &end, 10);
+        if ((*end != '\0') || (id < 0) || (id >= NET_CONF_MAX) || (net_cards_conf[id].device_num == 0)) {
+            respond_error("no such network card");
+        } else if ((argc == 4) && strcmp(argv[3], "on") && strcmp(argv[3], "off")) {
+            respond_error("usage: net connect <card> [on|off]");
+        } else {
+            if (argc == 4)
+                network_connect((int) id, !strcmp(argv[3], "on"));
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"card\":%ld,\"connected\":%s}", id,
+                      network_is_connected((int) id) ? "true" : "false");
+        }
     } else if (!strcmp(argv[0], "cd") && (argc >= 3)) {
         /* cd load <drive> <path> | cd eject <drive> */
         int id = atoi(argv[2]);

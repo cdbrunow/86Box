@@ -101,7 +101,7 @@ startup), `frames` (frames rendered) and `held`.
 | `serial write <port> <hex>` | Queue bytes for the guest to receive on COM`<port>` (up to 65536 waiting). Reply has `queued` and `pending`; fails with `input queue full`, queueing nothing, if they don't fit. |
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
 | `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind` and `serial`. See [Front panels](#front-panels). |
-| `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. |
+| `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
 | `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes. |
 | `memr <addr> <len> [<view>] [<width>]` | Read up to 65536 bytes of memory, anywhere in the 4 GB address space; `data` is hex. See [Memory views](#memory-views) for `view` and `width`. |
 | `memw <addr> <hex> [<view>] [<width>]` | Write bytes to memory. |
@@ -115,6 +115,7 @@ startup), `frames` (frames rendered) and `held`.
 | `cd load <drive> <path>` / `cd eject <drive>` | Change CD-ROM media. A folder or an archive is mounted as a virtual ISO. |
 | `rdisk load <drive> <path>` / `rdisk eject <drive>` | Change removable disk media. A folder or an archive is mounted as a FAT12, FAT16 or FAT32 disk, on the drive's default medium or the smallest one it fits; `wp://` before the path write-protects it. If no medium holds everything, the largest one gets what fits, and the reply has `left_out` as for `fdd load`. |
 | `mo load <drive> <path>` / `mo eject <drive>` | Change magneto-optical media. A folder or an archive is mounted as a FAT disk without a partition table, in the medium's sector size, on the drive's default medium or the smallest one it fits; MiniDiscs can't take one. `wp://` and `left_out` are as for `rdisk load`. |
+| `net connect <card> [on\|off]` | Plug or pull the network cable of card `<card>` (0 = `net_01_card`), as the network menu's "Connected" does; with no argument, a query. Reply has `card` and `connected`. See [Network cable](#network-cable). |
 | `usb ports` | The USB ports, as `ports`: each one's `port` label (`1`, `2`... on the controllers, `1.2` on a hub), `state` (`empty`, `flash`, `device` or `off`), and for a flash drive its `image`, `wp` and `online` (the host can reach it), for any other device its `device` name. |
 | `usb plug <port> <path>` / `usb unplug <port>` | Plug a USB flash drive into a port, or pull it out. The path is a raw disk image, or a folder or an archive, which is built as a partitioned FAT disk of the default 256 MB or the smallest of 16 MB to 32 GB it fits; `wp://` and `left_out` are as for `rdisk load`. The drive goes in once the emulation has caught up, as when plugged from the menu: check with `usb ports`. |
 | `media put <name> <bytes>`, then the bytes | Receive a file from the client, for a client on another machine: the line is followed on the connection by exactly `<bytes>` raw bytes, saved as `automation-media/<name>` in the VM directory (created if needed), replacing a file of that name once all of it has arrived. `<name>` must stay in that folder: no `/`, `\` or `:`, and not `.` or `..`; any other name the OS refuses gets its error. Reply has `path`, to use with `fdd load` or `cd load`, and `bytes`. The machine runs on (or stays held) while the bytes arrive. If the name is bad or the file can't be written, the bytes are still read, and the reply is an error with the OS's reason; if `<bytes>` isn't a number, the connection is closed, since what follows can't be told from the next request. See [Media from a client](#media-from-a-client). |
@@ -188,7 +189,8 @@ enough to poll at frame rate (30 Hz or so), held or paused:
   one `hdd` per bus that has disks (`index` is the bus number, `bus` its
   name: `mfm`, `xta`, `esdi`, `ide`, `atapi`, `scsi`, `sasi`...), and one
   `network` per configured network card. `empty` means no medium (for a
-  network card: link down), `wp` write protected.
+  network card: the cable is unplugged, and then `read` and `write` are
+  always false), `wp` write protected.
 - `read` and `write` say whether the drive was read or written since the
   last `panel` (for a network card: received or sent). They come from a
   latch of their own, so polling doesn't steal the status bar's blinks, nor
@@ -201,6 +203,26 @@ enough to poll at frame rate (30 Hz or so), held or paused:
 
 `panel` only reads; like every request it is answered between quanta, so a
 reply takes about a millisecond.
+
+## Network cable
+
+`net connect <card> off` pulls the cable of a network card and `on` plugs it
+back in, the same as unchecking and checking "Connected" in the card's
+status bar menu: the status bar icon, the menu and `panel` agree whichever
+was used. `<card>` is the card's number from 0 (`net_01_card` is 0); it
+fails with `no such network card` if that card isn't configured.
+
+- While unplugged, no frames go in either direction, for every card model.
+- Cards that report link state to the guest (PCnet, RTL8139, 3Com
+  EtherLink III, the Intel, VIA, DP83815 and IBM LAN cards, among others)
+  tell it within one network timer tick, as a real PHY would, so the guest
+  driver sees "cable unplugged" and, on `on`, the link come back. Others
+  (NE2000 and the other DP8390 cards, LANCE, Tulip, SMC EPIC) have no link
+  status a guest can read: their frames just stop.
+- Like the other automation media commands, it doesn't save the
+  configuration (the menu does). The state goes into `net_01_link` the next
+  time the configuration is saved for another reason; until then a VM
+  started again comes up as its configuration says, normally plugged in.
 
 ## With the VNC renderer
 
