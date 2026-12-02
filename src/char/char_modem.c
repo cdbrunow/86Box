@@ -2190,6 +2190,36 @@ modem_carrier_lost(modem_t *modem, const char *reason)
     }
 }
 
+int
+char_modem_hangup(void *priv)
+{
+    modem_t *modem = (modem_t *) priv;
+
+    if (modem->connected) {
+        /* Already losing the carrier: the call is as good as over. */
+        if (modem->carrier_loss_ms)
+            return 0;
+        /* As when the remote end closes the connection: DCD and
+           NO CARRIER follow after S10, and the modem listens again. */
+        modem_carrier_lost(modem, "remote end hung up (from outside)");
+        return 1;
+    }
+    if (modem->call_progress_active || modem->tcpIpConnInProgress) {
+        /* Dialling or answering: the handshake never completes. */
+        modem->end_reason = "remote end hung up during the handshake (from outside)";
+        modem_enter_idle_state(modem);
+        modem_send_res(modem, ResNOCARRIER);
+        return 1;
+    }
+    if (modem->ringing || modem->cid_pending) {
+        /* A caller who gives up while it rings: the rings just stop. */
+        modem->end_reason = "caller hung up while ringing (from outside)";
+        modem_enter_idle_state(modem);
+        return 1;
+    }
+    return 0;
+}
+
 static void
 modem_carrier_loss_tick(modem_t *modem)
 {
