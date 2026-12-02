@@ -3211,6 +3211,21 @@ tape_drive_eject(int i)
 }
 
 int
+tape_image_create_blank(const char *fn, int medium_type)
+{
+    static const uint8_t eod[4] = { 0xff, 0xff, 0xff, 0xff }; /* TAPE_SIMH_EOD */
+    FILE                *fp     = plat_fopen(fn, "wb");
+    int                  ok;
+
+    if (fp == NULL)
+        return 0;
+
+    /* An empty SIMH tape is just its end-of-data marker. */
+    ok = (medium_type >= TAPE_TYPE_FIRST_QIC117) || (fwrite(eod, 1, sizeof(eod), fp) == sizeof(eod));
+    return (fclose(fp) == 0) && ok;
+}
+
+int
 tape_drive_mount(int i, const char *path, int read_only)
 {
     char fn[MAX_IMAGE_PATH_LEN + 8];

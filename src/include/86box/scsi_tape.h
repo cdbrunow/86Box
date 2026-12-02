@@ -248,6 +248,13 @@ extern void tape_insert(tape_t *dev);
 extern void tape_global_init(void);
 extern void tape_hard_reset(void);
 
+/* Media types from this one on are QIC-117 floppy-tape and Ditto
+   cartridges, whose cores format a blank (zero-length) image themselves. */
+#define TAPE_TYPE_FIRST_QIC117 7
+
+/* Writes a blank image for a medium type, as "New image" does. */
+extern int  tape_image_create_blank(const char *fn, int medium_type);
+
 /* Bus-agnostic runtime mount/eject, valid for every tape bus. */
 extern int  tape_drive_mount(int i, const char *path, int read_only);
 extern void tape_drive_eject(int i);
