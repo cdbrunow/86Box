@@ -100,6 +100,7 @@ startup), `frames` (frames rendered) and `held`.
 | `serial read <port> [<from> [<max>]]` | What the guest has sent on COM`<port>` from position `from` (default 0) on, at most `max` bytes (default and limit 65536), as hex `data`. With `from` and `next` (the `from` for the next read), `pos` (bytes sent so far), `lost` (bytes asked for that were no longer kept), `last_ms` (emulated time of the last byte), `pending` (bytes queued for the guest that it hasn't taken), `taken` (bytes it has taken), `attached`, and the lines: `dtr`, `rts`, `break` (set by the guest), `cts`, `dsr`, `dcd`, `ri` (seen by it). Fails if the port doesn't have the `automation` backend. |
 | `serial write <port> <hex>` | Queue bytes for the guest to receive on COM`<port>` (up to 65536 waiting). Reply has `queued` and `pending`; fails with `input queue full`, queueing nothing, if they don't fit. |
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
+| `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind` and `serial`. See [Front panels](#front-panels). |
 | `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. |
 | `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes. |
 | `memr <addr> <len> [<view>] [<width>]` | Read up to 65536 bytes of memory, anywhere in the 4 GB address space; `data` is hex. See [Memory views](#memory-views) for `view` and `width`. |
@@ -166,6 +167,40 @@ Over TCP, send the token first:
 $ 86Box --automation tcp:7086 --automation-token-file /tmp/86box.token &
 $ (echo "auth $(cat /tmp/86box.token)"; echo status) | socat - TCP:127.0.0.1:7086
 ```
+
+## Front panels
+
+`panel` returns what a drawing of the machine's front panel needs, cheaply
+enough to poll at frame rate (30 Hz or so), held or paused:
+
+```json
+{"ok":true,"ms":1234567,"held":false,"paused":false,"speed_percent":100,
+ "kbd":{"num":true,"caps":false,"scroll":false},
+ "ind":[{"kind":"floppy","index":0,"empty":false,"wp":true,"read":true,"write":false},
+        {"kind":"hdd","index":7,"bus":"ide","empty":false,"wp":false,"read":true,"write":true},
+        {"kind":"network","index":0,"empty":false,"wp":false,"read":true,"write":false}],
+ "serial":[{"port":1,"device":"char_modem","dtr":true,"rts":true,"cts":true,"dsr":true,
+            "dcd":true,"ri":false,"tx":true,"rx":false,"tx_bytes":48211,"rx_bytes":1032}]}
+```
+
+- `ind` has one entry per configured indicator: `cassette`, `cartridge`,
+  `floppy`, `cdrom`, `rdisk`, `mo`, `tape` and `md` drives that are enabled,
+  one `hdd` per bus that has disks (`index` is the bus number, `bus` its
+  name: `mfm`, `xta`, `esdi`, `ide`, `atapi`, `scsi`, `sasi`...), and one
+  `network` per configured network card. `empty` means no medium (for a
+  network card: link down), `wp` write protected.
+- `read` and `write` say whether the drive was read or written since the
+  last `panel` (for a network card: received or sent). They come from a
+  latch of their own, so polling doesn't steal the status bar's blinks, nor
+  the status bar `panel`'s.
+- `serial` has each enabled COM port, whatever is attached to it: `device`
+  as in `info`, the lines the guest sets (`dtr`, `rts`) and sees (`cts`,
+  `dsr`, `dcd`, `ri`), whether it sent (`tx`) or received (`rx`) anything
+  since the last `panel`, and the bytes it has sent and received since
+  startup.
+
+`panel` only reads; like every request it is answered between quanta, so a
+reply takes about a millisecond.
 
 ## With the VNC renderer
 

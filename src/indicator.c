@@ -40,50 +40,65 @@
 #include <86box/ui.h>
 #include <86box/indicator.h>
 
-/* One mask of IND_* flags per indicator. */
-static atomic_uint cassette_slot;
-static atomic_uint cartridge_slots[CART_NUM];
-static atomic_uint fdd_slots[FDD_NUM];
-static atomic_uint cdrom_slots[CDROM_NUM];
-static atomic_uint rdisk_slots[RDISK_NUM];
-static atomic_uint mo_slots[MO_NUM];
-static atomic_uint tape_slots[TAPE_NUM];
-static atomic_uint md_slots[MD_NUM];
-static atomic_uint hdd_slots[HDD_BUS_MAX];
-static atomic_uint net_slots[NET_CONF_MAX];
+/* One mask of IND_* flags per indicator, and a second latch of the access
+   flags for automation, which clears it on its own schedule
+   (indicator_take_automation()) without stealing the UI's blinks. */
+#define SLOTS(name, n)                  \
+    static atomic_uint name##_slots[n]; \
+    static atomic_uint name##_auto[n]
+SLOTS(cassette, 1);
+SLOTS(cartridge, CART_NUM);
+SLOTS(fdd, FDD_NUM);
+SLOTS(cdrom, CDROM_NUM);
+SLOTS(rdisk, RDISK_NUM);
+SLOTS(mo, MO_NUM);
+SLOTS(tape, TAPE_NUM);
+SLOTS(md, MD_NUM);
+SLOTS(hdd, HDD_BUS_MAX);
+SLOTS(net, NET_CONF_MAX);
 
 /* The flags whose changes are announced. */
 #define NOTIFIED (IND_EMPTY | IND_WRITE_PROTECT)
 
-#define SLOT(arr) return ((index >= 0) && (index < (int) (sizeof(arr) / sizeof((arr)[0])))) ? &(arr)[index] : NULL
+#define SLOT(name)                                                                       \
+    return ((index >= 0) && (index < (int) (sizeof(name##_slots) / sizeof(name##_slots[0])))) \
+        ? &(latch ? name##_auto : name##_slots)[index]                                     \
+        : NULL
+
+/* The indicator's state, or with latch its automation access latch. */
+static atomic_uint *
+slot_ex(indicator_kind_t kind, int index, int latch)
+{
+    switch (kind) {
+        case IND_CASSETTE:
+            SLOT(cassette);
+        case IND_CARTRIDGE:
+            SLOT(cartridge);
+        case IND_FLOPPY:
+            SLOT(fdd);
+        case IND_CDROM:
+            SLOT(cdrom);
+        case IND_RDISK:
+            SLOT(rdisk);
+        case IND_MO:
+            SLOT(mo);
+        case IND_TAPE:
+            SLOT(tape);
+        case IND_MD:
+            SLOT(md);
+        case IND_HDD:
+            SLOT(hdd);
+        case IND_NETWORK:
+            SLOT(net);
+        default:
+            return NULL;
+    }
+}
 
 static atomic_uint *
 slot(indicator_kind_t kind, int index)
 {
-    switch (kind) {
-        case IND_CASSETTE:
-            return (index == 0) ? &cassette_slot : NULL;
-        case IND_CARTRIDGE:
-            SLOT(cartridge_slots);
-        case IND_FLOPPY:
-            SLOT(fdd_slots);
-        case IND_CDROM:
-            SLOT(cdrom_slots);
-        case IND_RDISK:
-            SLOT(rdisk_slots);
-        case IND_MO:
-            SLOT(mo_slots);
-        case IND_TAPE:
-            SLOT(tape_slots);
-        case IND_MD:
-            SLOT(md_slots);
-        case IND_HDD:
-            SLOT(hdd_slots);
-        case IND_NETWORK:
-            SLOT(net_slots);
-        default:
-            return NULL;
-    }
+    return slot_ex(kind, index, 0);
 }
 
 static void
@@ -109,7 +124,7 @@ indicator_init(void)
         slot_init(&md_slots[i], md_drives[i].image_path[0] == '\0', !!md_drives[i].read_only);
     for (int i = 0; i < CART_NUM; i++)
         slot_init(&cartridge_slots[i], cart_fns[i][0] == '\0', false);
-    slot_init(&cassette_slot, cassette_fname[0] == '\0', !!cassette_ui_writeprot);
+    slot_init(&cassette_slots[0], cassette_fname[0] == '\0', !!cassette_ui_writeprot);
     for (int i = 0; i < HDD_BUS_MAX; i++)
         slot_init(&hdd_slots[i], false, false);
     for (int i = 0; i < NET_CONF_MAX; i++)
@@ -123,6 +138,14 @@ indicator_set(indicator_kind_t kind, int index, uint32_t flags, int on)
 
     if (!s)
         return;
+
+    /* Automation's latch only collects access; it is cleared when taken. */
+    if (on && (flags & IND_ACCESS)) {
+        atomic_uint   *a   = slot_ex(kind, index, 1);
+        const uint32_t acc = flags & IND_ACCESS;
+        if ((atomic_load_explicit(a, memory_order_relaxed) & acc) != acc)
+            atomic_fetch_or(a, acc);
+    }
 
     /* Access is reported on every I/O; skip the write when nothing changes. */
     const uint32_t want = on ? flags : 0;
@@ -158,6 +181,20 @@ indicator_take(indicator_kind_t kind, int index, uint32_t flags)
     if (old & flags & NOTIFIED)
         ui_notify(UI_NOTIFY_INDICATORS);
     return old;
+}
+
+uint32_t
+indicator_take_automation(indicator_kind_t kind, int index, uint32_t flags)
+{
+    atomic_uint *a = slot_ex(kind, index, 1);
+
+    if (!a)
+        return 0;
+
+    flags &= IND_ACCESS;
+    if (!(atomic_load_explicit(a, memory_order_relaxed) & flags))
+        return 0;
+    return atomic_fetch_and(a, ~flags) & flags;
 }
 
 /* Compatibility with the SB_* tags (ui.h): the category is in the high bits,

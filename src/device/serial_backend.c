@@ -14,6 +14,7 @@
  *          Copyright 2026 WNT50.
  */
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -27,14 +28,23 @@
 
 /* ---- adapter for a host chardev ---------------------------------------- */
 
+/* Every store is the one inside an endpoint; count activity on that. */
+static void
+count(void *priv, uint32_t dir)
+{
+    serial_activity_count((serial_endpoint_t *) ((char *) priv - offsetof(serial_endpoint_t, store)), dir);
+}
+
 static int
 chardev_read_byte(void *priv)
 {
     char_port_t *port = ((serial_backend_store_t *) priv)->port;
     uint8_t      val  = 0;
 
-    if (port->chardev.read(&val, 1, port->chardev.priv) > 0)
+    if (port->chardev.read(&val, 1, port->chardev.priv) > 0) {
+        count(priv, SERIAL_ACT_RX);
         return (int) val;
+    }
 
     return -1;
 }
@@ -44,6 +54,7 @@ chardev_write_byte(void *priv, uint8_t val)
 {
     char_port_t *port = ((serial_backend_store_t *) priv)->port;
 
+    count(priv, SERIAL_ACT_TX);
     port->chardev.write(&val, 1, port->chardev.priv);
 }
 
@@ -107,6 +118,7 @@ device_write_byte(void *priv, uint8_t val)
 {
     serial_backend_store_t *store = (serial_backend_store_t *) priv;
 
+    count(priv, SERIAL_ACT_TX);
     store->sd->dev_write(store->serial, store->sd->priv, val);
 }
 

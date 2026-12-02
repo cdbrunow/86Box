@@ -112,6 +112,22 @@ extern uint32_t indicator_get(indicator_kind_t kind, int index);
  */
 extern uint32_t indicator_take(indicator_kind_t kind, int index, uint32_t flags);
 
+/**
+ * @brief Like indicator_take(), on automation's own latch of the access flags.
+ *
+ * Any thread. Every IND_READ or IND_WRITE set with indicator_set() is also
+ * collected in a second latch per indicator, which only this clears, so an
+ * automation client polling for activity and the UI's status bar don't
+ * clear each other's flags. Doesn't notify.
+ *
+ * @param kind   What the indicator belongs to.
+ * @param index  Which one of that kind.
+ * @param flags  The access flags to take, IND_READ and/or IND_WRITE.
+ * @return Those of the flags that were set since the last take; 0 if index
+ *         is out of range.
+ */
+extern uint32_t indicator_take_automation(indicator_kind_t kind, int index, uint32_t flags);
+
 #ifdef __cplusplus
 }
 #endif

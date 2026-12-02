@@ -71,6 +71,12 @@ typedef int sock_t;
 #include <86box/rdisk.h>
 #include <86box/mo.h>
 #include <86box/hdd.h>
+#include <86box/cassette.h>
+#include <86box/cartridge.h>
+#include <86box/scsi_tape.h>
+#include <86box/md.h>
+#include <86box/network.h>
+#include <86box/indicator.h>
 #include <86box/machine.h>
 #include <86box/sound.h>
 #include <86box/keyboard.h>
@@ -862,6 +868,110 @@ cmd_info(void)
               hard_resets, soft_resets, (unsigned long long) last_reset_ms, runctl_speed(),
               (unsigned long long) emu_ms, (unsigned long long) frame_count, is_held() ? "true" : "false",
               dopause ? "true" : "false", frame_w, frame_h);
+}
+
+/* ---- Front panel ---- */
+
+static void
+sb_indicator(strbuf_t *sb, int *first, indicator_kind_t kind, const char *name, int index, const char *bus)
+{
+    const uint32_t st  = indicator_get(kind, index);
+    const uint32_t acc = indicator_take_automation(kind, index, IND_ACCESS);
+
+    sb_printf(sb, "%s{\"kind\":\"%s\",\"index\":%d", *first ? "" : ",", name, index);
+    if (bus)
+        sb_printf(sb, ",\"bus\":\"%s\"", bus);
+    sb_printf(sb, ",\"empty\":%s,\"wp\":%s,\"read\":%s,\"write\":%s}", (st & IND_EMPTY) ? "true" : "false",
+              (st & IND_WRITE_PROTECT) ? "true" : "false", (acc & IND_READ) ? "true" : "false",
+              (acc & IND_WRITE) ? "true" : "false");
+    *first = 0;
+}
+
+/* panel: everything a front panel shows, in one cheap poll. Only reads
+   state and takes automation's own access latches (the UI keeps its own),
+   so it can be polled at frame rate, held or paused. */
+static void
+cmd_panel(void)
+{
+    uint8_t cl = 0, nl = 0, sl = 0;
+    int     first = 1;
+
+    keyboard_get_states(&cl, &nl, &sl, NULL);
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"ms\":%llu,\"held\":%s,\"paused\":%s,\"speed_percent\":%d,"
+                     "\"kbd\":{\"num\":%s,\"caps\":%s,\"scroll\":%s},\"ind\":[",
+              (unsigned long long) emu_ms, is_held() ? "true" : "false", dopause ? "true" : "false", runctl_speed(),
+              nl ? "true" : "false", cl ? "true" : "false", sl ? "true" : "false");
+
+    if (cassette_enable)
+        sb_indicator(&resp, &first, IND_CASSETTE, "cassette", 0, NULL);
+    if (machine_has_cartridge(machine)) {
+        for (int i = 0; i < CART_NUM; i++)
+            sb_indicator(&resp, &first, IND_CARTRIDGE, "cartridge", i, NULL);
+    }
+    for (int i = 0; i < FDD_NUM; i++) {
+        if (fdd_get_type(&drives[i]) != 0)
+            sb_indicator(&resp, &first, IND_FLOPPY, "floppy", i, NULL);
+    }
+    for (int i = 0; i < CDROM_NUM; i++) {
+        if (cdrom[i].bus_type != CDROM_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_CDROM, "cdrom", i, NULL);
+    }
+    for (int i = 0; i < RDISK_NUM; i++) {
+        if (rdisk_drives[i].bus_type != RDISK_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_RDISK, "rdisk", i, NULL);
+    }
+    for (int i = 0; i < MO_NUM; i++) {
+        if (mo_drives[i].bus_type != MO_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_MO, "mo", i, NULL);
+    }
+    for (int i = 0; i < TAPE_NUM; i++) {
+        if (tape_drives[i].bus_type != TAPE_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_TAPE, "tape", i, NULL);
+    }
+    for (int i = 0; i < MD_NUM; i++) {
+        if (md_drives[i].bus_type != MD_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_MD, "md", i, NULL);
+    }
+    /* Hard disks have one indicator per bus that has disks. */
+    for (int bus = HDD_BUS_DISABLED + 1; bus < HDD_BUS_MAX; bus++) {
+        for (int i = 0; i < HDD_NUM; i++) {
+            if (hdd[i].bus_type == bus) {
+                sb_indicator(&resp, &first, IND_HDD, "hdd", bus, hdd_bus_to_string(bus, 0));
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < NET_CONF_MAX; i++) {
+        if (net_cards_conf[i].device_num != 0)
+            sb_indicator(&resp, &first, IND_NETWORK, "network", i, NULL);
+    }
+
+    sb_printf(&resp, "],\"serial\":[");
+    first = 1;
+    for (int i = 0; i < SERIAL_MAX; i++) {
+        serial_endpoint_t *ep = com_ports[i].ep;
+        uint64_t           tx_bytes, rx_bytes;
+        uint32_t           act;
+
+        if (!com_ports[i].enabled)
+            continue;
+        act = serial_activity_take(i, &tx_bytes, &rx_bytes);
+        sb_printf(&resp, "%s{\"port\":%d,\"device\":", first ? "" : ",", i + 1);
+        sb_json_string(&resp, com_ports[i].device ? char_get_device(com_ports[i].device)->internal_name : "none");
+        sb_printf(&resp, ",\"dtr\":%s,\"rts\":%s,\"cts\":%s,\"dsr\":%s,\"dcd\":%s,\"ri\":%s,"
+                         "\"tx\":%s,\"rx\":%s,\"tx_bytes\":%llu,\"rx_bytes\":%llu}",
+                  serial_endpoint_get_line(ep, CHAR_COM_DTR) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_RTS) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_CTS) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_DSR) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_DCD) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_RI) ? "true" : "false",
+                  (act & SERIAL_ACT_TX) ? "true" : "false", (act & SERIAL_ACT_RX) ? "true" : "false",
+                  (unsigned long long) tx_bytes, (unsigned long long) rx_bytes);
+        first = 0;
+    }
+    sb_printf(&resp, "]}");
 }
 
 void
@@ -2411,6 +2521,8 @@ handle_request(char *line)
             thread_release_mutex(frame_mutex);
         } else
             respond_error("usage: record start <interval_ms> [<dir>] | record stop | record pull [<max_frames>]");
+    } else if (!strcmp(argv[0], "panel") && (argc == 1)) {
+        cmd_panel();
     } else if (!strcmp(argv[0], "info")) {
         cmd_info();
     } else if (!strcmp(argv[0], "text")) {

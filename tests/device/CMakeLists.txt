@@ -28,7 +28,9 @@ if(BUILD_TESTING)
     add_executable(serial_backend_tests
         serial_backend_test.cpp
         ../../src/device/serial_backend.c
+        ../../src/device/serial_host.c
     )
+    target_compile_definitions(serial_backend_tests PRIVATE IS_TEST)
     target_include_directories(serial_backend_tests PRIVATE
         ${PROJECT_SOURCE_DIR}/src/include
         ${PROJECT_BINARY_DIR}/src/include

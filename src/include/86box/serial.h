@@ -178,6 +178,14 @@ extern void serial_endpoint_receive(serial_endpoint_t *ep, uint8_t byte);
 extern void serial_endpoint_set_line(serial_endpoint_t *ep, uint32_t line, int on);
 extern int  serial_endpoint_get_line(serial_endpoint_t *ep, uint32_t line);
 
+/* Activity on the COM ports, whatever is attached, for front panels: bytes
+   the guest sent (TX) and received (RX), counted since startup, and a latch
+   of each that serial_activity_take() clears. */
+#define SERIAL_ACT_TX 0x1
+#define SERIAL_ACT_RX 0x2
+extern void     serial_activity_count(serial_endpoint_t *ep, uint32_t dir);
+extern uint32_t serial_activity_take(int port, uint64_t *tx_bytes, uint64_t *rx_bytes);
+
 typedef struct serial_s {
     uint8_t lsr;
     uint8_t thr;

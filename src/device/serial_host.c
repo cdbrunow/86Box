@@ -22,6 +22,8 @@
  *
  *          Copyright 2026 WNT50.
  */
+#include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -94,8 +96,10 @@ serial_endpoint_detach(serial_endpoint_t *ep)
 void
 serial_endpoint_receive(serial_endpoint_t *ep, uint8_t byte)
 {
-    if ((ep != NULL) && (ep->ops != NULL) && (ep->ops->receive != NULL))
+    if ((ep != NULL) && (ep->ops != NULL) && (ep->ops->receive != NULL)) {
+        serial_activity_count(ep, SERIAL_ACT_RX);
         ep->ops->receive(ep->chip, byte);
+    }
 }
 
 int
@@ -121,6 +125,46 @@ serial_endpoint_get_line(serial_endpoint_t *ep, uint32_t line)
         return 0;
 
     return ep->ops->get_line(ep->chip, line);
+}
+
+/* ---- activity, for front panels ---------------------------------------- */
+
+/* Per COM port, so the counts survive the chip being closed and opened
+   again on a hard reset. Boards that carry their own chip aren't counted. */
+static struct {
+    atomic_uint        latch; /* SERIAL_ACT_* since the last take */
+    atomic_uint_fast64_t tx_bytes;
+    atomic_uint_fast64_t rx_bytes;
+} activity[SERIAL_MAX];
+
+void
+serial_activity_count(serial_endpoint_t *ep, uint32_t dir)
+{
+    if (ep == NULL)
+        return;
+
+    for (int i = 0; i < SERIAL_MAX; i++) {
+        if (com_ports[i].ep != ep)
+            continue;
+        atomic_fetch_add_explicit((dir & SERIAL_ACT_TX) ? &activity[i].tx_bytes : &activity[i].rx_bytes, 1,
+                                  memory_order_relaxed);
+        if (!(atomic_load_explicit(&activity[i].latch, memory_order_relaxed) & dir))
+            atomic_fetch_or_explicit(&activity[i].latch, dir, memory_order_relaxed);
+        return;
+    }
+}
+
+uint32_t
+serial_activity_take(int port, uint64_t *tx_bytes, uint64_t *rx_bytes)
+{
+    if ((port < 0) || (port >= SERIAL_MAX))
+        return 0;
+
+    if (tx_bytes)
+        *tx_bytes = atomic_load_explicit(&activity[port].tx_bytes, memory_order_relaxed);
+    if (rx_bytes)
+        *rx_bytes = atomic_load_explicit(&activity[port].rx_bytes, memory_order_relaxed);
+    return atomic_exchange_explicit(&activity[port].latch, 0, memory_order_relaxed);
 }
 
 /* ---- COM ports: policy on top of the seam ------------------------------- */
