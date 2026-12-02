@@ -100,6 +100,7 @@ startup), `frames` (frames rendered) and `held`.
 | `serial read <port> [<from> [<max>]]` | What the guest has sent on COM`<port>` from position `from` (default 0) on, at most `max` bytes (default and limit 65536), as hex `data`. With `from` and `next` (the `from` for the next read), `pos` (bytes sent so far), `lost` (bytes asked for that were no longer kept), `last_ms` (emulated time of the last byte), `pending` (bytes queued for the guest that it hasn't taken), `taken` (bytes it has taken), `attached`, and the lines: `dtr`, `rts`, `break` (set by the guest), `cts`, `dsr`, `dcd`, `ri` (seen by it). Fails if the port doesn't have the `automation` backend. |
 | `serial write <port> <hex>` | Queue bytes for the guest to receive on COM`<port>` (up to 65536 waiting). Reply has `queued` and `pending`; fails with `input queue full`, queueing nothing, if they don't fit. |
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
+| `serial hangup <port>` | On a port with the modem backend (`char_modem`), the far end of the call hangs up. Reply has `port` and `was_connected` (false, and nothing done, if there was no call). Fails with `not a modem` on any other backend. See [Modem calls](#modem-calls). |
 | `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind` and `serial`. See [Front panels](#front-panels). |
 | `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `tape`: each enabled tape drive's `drive`, `model`, `bus`, `medium` (the medium type a new tape gets), `file` (or `null`) and `wp`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
 | `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes. |
@@ -294,6 +295,29 @@ A held run is repeatable here as elsewhere: the same input at the same
 emulated times gives the same bytes at the same positions and `last_ms`.
 
 The backend is only built with `-D AUTOMATION=ON`.
+
+## Modem calls
+
+`serial hangup <port>` ends a call on a COM port whose backend is the
+emulated modem (`char_modem`), as if the caller had hung up, for a client
+that runs the phone line:
+
+- **Connected:** the TCP connection is closed, the same way as when the
+  caller closes it. The guest's modem behaves as for any lost carrier: after
+  the carrier loss time in its S10 register (1.4 s by default; `ATS10=0` is
+  immediate) DCD drops and the guest gets `NO CARRIER`, and the modem listens
+  on its port again. While a call is up, and during those S10 tenths of a
+  second, the port refuses new callers, like a busy line; straight after,
+  they get through.
+- **Dialling or answering** (the handshake has not finished): the call ends
+  with `NO CARRIER`.
+- **Ringing** (a caller waiting to be answered): the caller is dropped and
+  the rings stop, without a result code, as when a caller gives up.
+- **No call:** `was_connected` is false and nothing changes. A call already
+  losing its carrier counts as none.
+
+`panel` shows the result as the guest sees it: `dcd` false once the modem
+has given up the carrier, `ri` false once the rings have stopped.
 
 ## Media from a client
 

@@ -2414,6 +2414,20 @@ handle_request(char *line)
                 end_timed(1);
             return;
         }
+    } else if (!strcmp(argv[0], "serial") && (argc == 3) && !strcmp(argv[1], "hangup")) {
+        /* serial hangup <port>: the far end of a modem call hangs up */
+        char *end;
+        long  port = strtol(argv[2], &end, 10);
+        if ((*end != '\0') || (port < 1) || (port > SERIAL_MAX) || !com_ports[port - 1].enabled) {
+            respond_error("no such port");
+        } else if (!com_ports[port - 1].device || (char_get_device(com_ports[port - 1].device) != &char_modem_device) ||
+                   !com_ports[port - 1].char_port.attached) {
+            respond_error("not a modem");
+        } else {
+            const int was = char_modem_hangup(com_ports[port - 1].char_port.chardev.priv);
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"was_connected\":%s}", port, was ? "true" : "false");
+        }
     } else if (!strcmp(argv[0], "serial") && (argc >= 3) && (argc <= 5) && !strcmp(argv[1], "read")) {
         cmd_serial_read(argc, argv);
     } else if (!strcmp(argv[0], "serial") && (argc == 4) && !strcmp(argv[1], "write")) {
