@@ -52,6 +52,7 @@ extern "C" {
 #include <86box/mo.h>
 #include <86box/scsi_tape.h>
 #include <86box/fdd.h>
+#include <86box/vmlock.h>
 #include <86box/fdc_ext.h>
 #include <86box/hdc.h>
 #include <86box/gameport.h>
@@ -581,6 +582,11 @@ VMManagerSystem::launch86Box(bool settings)
     disconnect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), nullptr, nullptr);
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             [=](const int exitCode, const QProcess::ExitStatus exitStatus) {
+                if ((exitStatus == QProcess::NormalExit) && (exitCode == VM_LOCK_EXIT_BUSY)) {
+                    QMessageBox::warning(this, tr("Virtual machine already running"),
+                                         tr("The virtual machine \"%1\" is already running in another process.").arg(displayName));
+                    return;
+                }
                 if (exitCode != 0 || exitStatus != QProcess::NormalExit) {
                     qInfo().nospace().noquote() << "Abnormal program termination while launching system: exit code " << exitCode << ", exit status " << exitStatus;
                     QMessageBox::critical(this, tr("Virtual machine crash"),

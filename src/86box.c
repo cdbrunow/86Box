@@ -110,6 +110,7 @@
 #include <86box/gdbstub.h>
 #include <86box/debugger.h>
 #include <86box/automation.h>
+#include <86box/vmlock.h>
 #include <86box/pc_block.h>
 #ifdef USE_AUTOMATION
 #    define AUTOMATION_ACTIVE (automation_path[0] != '\0')
@@ -817,6 +818,7 @@ pc_show_usage(void)
             "\t\t\t\t  or with --automation-allow-remote anyone, controls the machine)\n"
 #endif
             "--fast-forward\t\t- start with fast forward enabled\n"
+            "--lock-check\t\t\t- print whether the VM is running elsewhere (exit 0: free, 3: running)\n"
             "--paused\t\t\t- start with the machine paused\n"
             "-A or --assetpath path\t\t- set 'path' to be asset path\n"
 #ifdef SHOW_EXTRA_PARAMS
@@ -917,6 +919,7 @@ pc_init(int argc, char *argv[])
     int              c;
     int              lvmp = 0;
     int lang_init = 0;
+    int lock_check = 0;
 
     /* Grab the executable's full path. */
     plat_get_exe_name(exe_path, sizeof(exe_path) - 1);
@@ -1030,6 +1033,8 @@ usage:
         } else if (!strcasecmp(argv[c], "--automation-insecure")) {
             automation_insecure = 1;
 #endif
+        } else if (!strcasecmp(argv[c], "--lock-check")) {
+            lock_check = 1;
         } else if (!strcasecmp(argv[c], "--fast-forward")) {
             start_fast_forward = 1;
         } else if (!strcasecmp(argv[c], "--paused")) {
@@ -1281,6 +1286,22 @@ usage:
     /* At this point, we can safely create the full path name. */
     path_append_filename(cfg_path, usr_path, p);
 
+    /* --lock-check: say whether another process runs this VM, and stop. */
+    if (lock_check) {
+        long pid;
+        switch (vm_lock_check(usr_path, &pid)) {
+            case VM_LOCK_OK:
+                printf("free\n");
+                exit(0);
+            case VM_LOCK_BUSY:
+                printf("running pid=%ld\n", pid);
+                exit(VM_LOCK_EXIT_BUSY);
+            default:
+                printf("error\n");
+                exit(1);
+        }
+    }
+
     /*
      * Without --vmpath, the VM-local ROM and asset paths
      * are in the directory of the configuration file.
@@ -1511,6 +1532,30 @@ usage:
             runctl_set_mode(RUN_MODE_FAST);
         if (start_paused)
             runctl_pause(RUN_PAUSE_USER);
+
+        /*
+         * Only one process may run a VM: two would write the same disk
+         * images. Taken before the configuration is read, since loading
+         * it may save it again, and before any image is opened.
+         */
+#ifdef USE_AUTOMATION
+        const char *lock_automation = automation_path;
+#else
+        const char *lock_automation = NULL;
+#endif
+        switch (vm_lock_acquire(usr_path, lock_automation)) {
+            case VM_LOCK_OK:
+                break;
+            case VM_LOCK_BUSY:
+                fprintf(stderr, "VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
+                if (log_path[0] != '\0')
+                    pclog("VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
+                exit(VM_LOCK_EXIT_BUSY);
+            default:
+                /* Read-only VM folders and the like: run, as before. */
+                pclog("Could not create %s%s; running without the VM lock\n", usr_path, VM_LOCK_FILE);
+                break;
+        }
 
         /*
          * We are about to read the configuration file, which MAY
