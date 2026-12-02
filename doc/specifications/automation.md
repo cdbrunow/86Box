@@ -101,7 +101,7 @@ startup), `frames` (frames rendered) and `held`.
 | `serial write <port> <hex>` | Queue bytes for the guest to receive on COM`<port>` (up to 65536 waiting). Reply has `queued` and `pending`; fails with `input queue full`, queueing nothing, if they don't fit. |
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
 | `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind` and `serial`. See [Front panels](#front-panels). |
-| `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
+| `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `tape`: each enabled tape drive's `drive`, `model`, `bus`, `medium` (the medium type a new tape gets), `file` (or `null`) and `wp`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
 | `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes. |
 | `memr <addr> <len> [<view>] [<width>]` | Read up to 65536 bytes of memory, anywhere in the 4 GB address space; `data` is hex. See [Memory views](#memory-views) for `view` and `width`. |
 | `memw <addr> <hex> [<view>] [<width>]` | Write bytes to memory. |
@@ -113,6 +113,7 @@ startup), `frames` (frames rendered) and `held`.
 | `fpu` | The x87: `fcw`, `fsw` (with TOP), `ftw` (the full tag word, two bits per register), `top`, and `st0`–`st7` as 20 hex digits each (sign and exponent, then the significand), as FSAVE would store them. With MMX, `mm0`–`mm7` as 16 hex digits. Fails without an FPU. |
 | `fdd load <drive> <path>` / `fdd eject <drive>` | Change floppy media (drive 0 = A:). A folder or an archive is mounted as a FAT12 disk of the drive's type, built in memory; `wp://` before the path write-protects it. What doesn't fit is left out, and the reply's `left_out` lists why: `space` (out of space, or a file of 4 GB or more), `root` (the root directory is full), `read` (files or folders could not be read; files that fail partway through are kept, reading as zeros past the failure). |
 | `cd load <drive> <path>` / `cd eject <drive>` | Change CD-ROM media. A folder or an archive is mounted as a virtual ISO. |
+| `tape load <drive> <path>` / `tape eject <drive>` | Change tape media (SIMH `.tap` images) in tape drive `<drive>` (0 to 3), on any bus. `wp://` before the path write-protects it. A path that doesn't exist gets a new blank tape for the drive's medium type, as the menu's "New image" makes. Reply has `wp` and `created`. See [Tape drives](#tape-drives). |
 | `rdisk load <drive> <path>` / `rdisk eject <drive>` | Change removable disk media. A folder or an archive is mounted as a FAT12, FAT16 or FAT32 disk, on the drive's default medium or the smallest one it fits; `wp://` before the path write-protects it. If no medium holds everything, the largest one gets what fits, and the reply has `left_out` as for `fdd load`. |
 | `mo load <drive> <path>` / `mo eject <drive>` | Change magneto-optical media. A folder or an archive is mounted as a FAT disk without a partition table, in the medium's sector size, on the drive's default medium or the smallest one it fits; MiniDiscs can't take one. `wp://` and `left_out` are as for `rdisk load`. |
 | `net connect <card> [on\|off]` | Plug or pull the network cable of card `<card>` (0 = `net_01_card`), as the network menu's "Connected" does; with no argument, a query. Reply has `card` and `connected`. See [Network cable](#network-cable). |
@@ -204,6 +205,25 @@ enough to poll at frame rate (30 Hz or so), held or paused:
 `panel` only reads; like every request it is answered between quanta, so a
 reply takes about a millisecond.
 
+## Tape drives
+
+`tape load <drive> <path>` puts a tape in a drive, as its status bar menu
+does, whichever bus the drive is on (SCSI, ATAPI, floppy-tape or Ditto). It
+fails with `no such tape drive` if `<drive>` is out of range or that drive is
+disabled.
+
+- A path that doesn't exist is a new, blank tape: 86Box creates it, as
+  "New image" in the menu does, for the drive's medium type (`medium` in
+  `info`): a SIMH image holding only its end-of-data marker, or a
+  zero-length file for floppy-tape and Ditto cartridges, which their drives
+  format. The reply has `created: true`. With `wp://` there is nothing to
+  write, so a missing file fails with `no such file`.
+- The guest sees the media change (a unit attention on SCSI and ATAPI) as
+  with the menu, so backup software notices the new tape.
+- `tape eject <drive>` takes it out; the image keeps what was written.
+- `panel` has a `tape` entry per enabled drive; `read` and `write` are the
+  drive's reads and writes, from its own latch.
+
 ## Network cable
 
 `net connect <card> off` pulls the cable of a network card and `on` plugs it
@@ -277,7 +297,8 @@ The backend is only built with `-D AUTOMATION=ON`.
 
 ## Media from a client
 
-`fdd load` and `cd load` take a path on the machine running 86Box. A client
+`fdd load`, `cd load`, `tape load` and the other media commands take a path
+on the machine running 86Box. A client
 on another machine sends the image first, then loads it from the path in the
 reply:
 

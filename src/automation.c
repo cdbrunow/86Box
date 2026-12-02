@@ -783,6 +783,12 @@ cmd_serial_lines(char **argv)
 
 /* ---- Machine information ---- */
 
+static const char *
+tape_bus_name(int bus)
+{
+    return (bus == TAPE_BUS_FDC) ? "fdc" : hdd_bus_to_string(bus, 0);
+}
+
 static void
 cmd_info(void)
 {
@@ -832,6 +838,27 @@ cmd_info(void)
         sb_printf(&resp, "%s{\"drive\":%d,\"file\":", first ? "" : ",", i);
         sb_json_string(&resp, cdrom[i].image_path);
         sb_printf(&resp, "}");
+        first = 0;
+    }
+    sb_printf(&resp, "],\"tape\":[");
+    first = 1;
+    for (int i = 0; i < TAPE_NUM; i++) {
+        const tape_drive_t *t = &tape_drives[i];
+        char                model[64];
+
+        if (t->bus_type == TAPE_BUS_DISABLED)
+            continue;
+        snprintf(model, sizeof(model), "%s %s", tape_drive_types[t->type].vendor, tape_drive_types[t->type].model);
+        sb_printf(&resp, "%s{\"drive\":%d,\"model\":", first ? "" : ",", i);
+        sb_json_string(&resp, model);
+        sb_printf(&resp, ",\"bus\":\"%s\",\"medium\":", tape_bus_name(t->bus_type));
+        sb_json_string(&resp, tape_types[t->medium_type].name);
+        sb_printf(&resp, ",\"file\":");
+        if (t->image_path[0]) /* the path keeps a wp:// prefix; wp says it */
+            sb_json_string(&resp, t->image_path + (strncmp(t->image_path, "wp://", 5) ? 0 : 5));
+        else
+            sb_printf(&resp, "null");
+        sb_printf(&resp, ",\"wp\":%s}", (t->image_path[0] && t->read_only) ? "true" : "false");
         first = 0;
     }
     sb_printf(&resp, "],\"serial\":[");
@@ -2825,6 +2852,43 @@ handle_request(char *line)
                 respond_error("cannot load the image; the log says why");
         } else
             respond_error("usage: cd load <drive> <path> | cd eject <drive>");
+    } else if (!strcmp(argv[0], "tape") && (argc >= 3)) {
+        /* tape load <drive> <path> | tape eject <drive> */
+        char *end;
+        long  id = strtol(argv[2], &end, 10);
+        if ((*end != '\0') || (id < 0) || (id >= TAPE_NUM) || (tape_drives[id].bus_type == TAPE_BUS_DISABLED)) {
+            respond_error("no such tape drive");
+        } else if (!strcmp(argv[1], "eject") && (argc == 3)) {
+            tape_drive_eject((int) id);
+            ui_sb_update_icon_state(SB_TAPE | (int) id, 1);
+            ui_sb_update_icon_wp(SB_TAPE | (int) id, 0);
+            respond_ok_time();
+        } else if (!strcmp(argv[1], "load") && (argc >= 4)) {
+            const char *path    = rest[3];
+            const int   wp      = !strncmp(path, "wp://", 5);
+            int         created = 0;
+
+            /* A new tape, as the menu's "New image": blank, for the drive's medium. */
+            if (!plat_file_check(path + wp * 5))
+                created = wp ? -1 : (tape_image_create_blank(path, tape_drives[id].medium_type) ? 1 : -2);
+
+            if (created == -1)
+                respond_error("no such file");
+            else if (created == -2)
+                respond_error("cannot create the image");
+            else if (!tape_drive_mount((int) id, path, wp) || !tape_drives[id].image_path[0]) {
+                ui_sb_update_icon_state(SB_TAPE | (int) id, 1);
+                respond_error("cannot load the image; the log says why");
+            } else {
+                ui_sb_update_icon_state(SB_TAPE | (int) id, 0);
+                ui_sb_update_icon_wp(SB_TAPE | (int) id, tape_drives[id].read_only);
+                respond_ok_time();
+                resp.len--; /* reopen the object */
+                sb_printf(&resp, ",\"wp\":%s,\"created\":%s}", tape_drives[id].read_only ? "true" : "false",
+                          created ? "true" : "false");
+            }
+        } else
+            respond_error("usage: tape load <drive> <path> | tape eject <drive>");
     } else if (!strcmp(argv[0], "rdisk") && (argc >= 3)) {
         /* rdisk load <drive> <path> | rdisk eject <drive> */
         int      id  = atoi(argv[2]);
