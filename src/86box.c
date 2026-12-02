@@ -111,6 +111,7 @@
 #include <86box/debugger.h>
 #include <86box/automation.h>
 #include <86box/vmlock.h>
+#include <86box/renderdefs.h>
 #ifdef USE_VNC
 #    include <86box/vnc.h>
 #endif
@@ -146,6 +147,7 @@ int start_paused        = 0; /* (O) start paused */
 int force_debug = 0; /* (O) force debug output */
 #endif
 int settings_only     = 0; /* (O) show only the settings dialog */
+int headless          = 0; /* (O) no window and no dialogs; needs automation */
 int confirm_exit_cmdl = 1; /* (O) do not ask for confirmation on quit if set to 0 */
 #ifdef _WIN32
 uint64_t unique_id   = 0;
@@ -817,6 +819,8 @@ pc_show_usage(void)
             "\t\t\t\t  (generated MACs, floppy weak bits) from seed 'n'\n"
             "--automation-token-file path\t- TCP: write the access token to 'path'\n"
             "--automation-allow-remote\t- TCP: allow a non-loopback listen address\n"
+            "--headless\t\t\t- no window and no dialogs (needs --automation); messages\n"
+            "\t\t\t\t   go to the log, and the VNC renderer is used if built in\n"
             "--automation-insecure\t\t- TCP: accept clients without a token (any local process,\n"
             "\t\t\t\t  or with --automation-allow-remote anyone, controls the machine)\n"
 #endif
@@ -1041,6 +1045,9 @@ usage:
             automation_allow_remote = 1;
         } else if (!strcasecmp(argv[c], "--automation-insecure")) {
             automation_insecure = 1;
+        } else if (!strcasecmp(argv[c], "--headless")) {
+            headless          = 1;
+            confirm_exit_cmdl = 0;
 #endif
 #ifdef USE_VNC
         } else if (!strcasecmp(argv[c], "--vnc-port")) {
@@ -1233,6 +1240,12 @@ usage:
 
     if (c != argc)
         goto usage;
+
+    /* Without a window or dialogs, the automation socket is the only way in. */
+    if (headless && !AUTOMATION_ACTIVE) {
+        fprintf(stderr, "--headless needs --automation\n");
+        exit(1);
+    }
 
     path_slash(usr_path);
     path_slash(rom_path);
@@ -1572,12 +1585,20 @@ usage:
             case VM_LOCK_BUSY:
                 fprintf(stderr, "VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
                 if (log_path[0] != '\0')
-                    pclog("VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
+                    always_log("VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
                 exit(VM_LOCK_EXIT_BUSY);
             default:
                 /* Read-only VM folders and the like: run, as before. */
-                pclog("Could not create %s%s; running without the VM lock\n", usr_path, VM_LOCK_FILE);
+                always_log("Could not create %s%s; running without the VM lock\n", usr_path, VM_LOCK_FILE);
                 break;
+        }
+
+        /* Headless, there is nobody to make up a machine for: a missing
+           configuration is an error, not a new default machine. */
+        if (headless && !plat_file_check(cfg_path)) {
+            fprintf(stderr, "No configuration file at %s\n", cfg_path);
+            always_log("No configuration file at %s\n", cfg_path);
+            exit(2);
         }
 
         /*
@@ -1612,6 +1633,13 @@ usage:
          */
         if (!config_load())
             return 0;
+
+#ifdef USE_VNC
+        /* Headless, the screen goes out over VNC. Not saved: config.c keeps
+           the configured renderer while headless. */
+        if (headless)
+            vid_api = RENDERER_VNC;
+#endif
 
         /*
            Clear the CMOS and/or BIOS flash file, if we were started with

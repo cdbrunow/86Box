@@ -278,6 +278,39 @@ With automation on, 86Box writes warnings (such as a media image that can't
 be loaded) to its log and carries on, without the warning dialog it otherwise
 shows. A client with no window couldn't dismiss it, and the machine and the
 socket would be stuck until someone did.
+Other dialogs, such as the question about hardware this build doesn't
+have, are still shown unless 86Box runs [headless](#headless).
+
+## Headless
+
+`--headless` runs a machine with no window and no dialogs, for a supervisor
+that runs machines on a server. It needs `--automation`, which is then the
+only way in.
+
+```
+86Box --headless --automation unix:/run/rr/dos.sock \
+      --vnc-port 5901 --vnc-no-pause -P /vms/dos
+```
+
+- The main window is created but never shown. Unless `QT_QPA_PLATFORM` is
+  set, Qt draws offscreen, so no X server (or Xvfb) is needed.
+- In a build with the VNC renderer, the screen goes out over VNC whatever
+  the configuration says. The configured renderer is kept in the file.
+- No message box is ever shown. Each one is written to the log (and
+  stderr) and answered "no". On top of the [warnings](#warnings) that
+  automation already logs, that covers the question about hardware this
+  build doesn't have: it's answered "no", nothing is changed and 86Box
+  exits. A media image that can't be loaded is logged and the drive left
+  empty, and the machine starts.
+- There is no exit confirmation, and SIGTERM or SIGINT power the machine
+  off as `quit` does (NVR saved, disks flushed) instead of killing it.
+
+Exit codes: 0 after `quit` or a stop signal; 1 for bad options (such as
+`--headless` without `--automation`); 2 if the machine can't start because of
+its configuration (no `86box.cfg` in the VM directory, hardware this build
+doesn't have); 3 if the VM is already running in another process (see
+`--lock-check`); 6 if no ROMs were found; 255 after a fatal error (see
+below).
 
 ## When 86Box stops
 

@@ -987,6 +987,8 @@ fdd_load(void *priv, char *fn)
         }
     }
 load_failed:
+    if (fn[0] != '\0')
+        always_log("Floppy %c: could not load \"%s\"; the drive is left empty\n", 'A' + drv->id, fn);
     drv->empty = 1;
     fdd_ready_cancel(drv);
     fdd_set_head(drv, 0);

@@ -280,7 +280,7 @@ vnc_init(UNUSED(void *arg))
         rfbInitServer(rfb);
         if ((rfb->listenSock == RFB_INVALID_SOCKET) && (rfb->listen6Sock == RFB_INVALID_SOCKET))
             fatal("VNC: cannot listen on %s port %d\n", vnc_listen, vnc_port);
-        pclog("VNC: listening on %s port %d%s\n", vnc_listen, vnc_port,
+        always_log("VNC: listening on %s port %d%s\n", vnc_listen, vnc_port,
               vnc_no_pause ? ", running without clients" : "");
 
         rfbRunEventLoop(rfb, -1, TRUE);

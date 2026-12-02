@@ -171,6 +171,14 @@ ui_msgbox_header(int flags, char *header, char *message)
     const auto hdr = QString::fromUtf8(header);
     const auto msg = QString::fromUtf8(message);
 
+    /* Headless, nobody could answer: log the message and answer "no". */
+    if (headless) {
+        const QByteArray text = (hdr.isEmpty() ? msg : (hdr + QStringLiteral(": ") + msg)).toUtf8();
+        always_log("%s (no dialog: headless)\n", text.constData());
+        fprintf(stderr, "%s\n", text.constData());
+        return 0;
+    }
+
     if (flags & MBX_QUESTION_YN) {
         const auto ask = [flags, hdr, msg]() {
             QMessageBox box((flags & MBX_WARNING) ? QMessageBox::Icon::Warning : QMessageBox::Icon::Question,

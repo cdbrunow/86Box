@@ -32,6 +32,11 @@
 #include <QPushButton>
 #include <QFile>
 
+#include <csignal>
+#ifndef Q_OS_WINDOWS
+#    include <signal.h>
+#endif
+
 #ifdef Q_OS_MACOS
 #    include <pthread/qos.h>
 #endif
@@ -478,6 +483,47 @@ main_thread_fn()
 
 static std::thread *main_thread;
 
+#ifndef Q_OS_WINDOWS
+/* Headless: SIGTERM and SIGINT power off as the automation "quit" does,
+   saving NVR and flushing disks, instead of killing the process mid-write.
+   The handler only sets a flag; a timer on the UI thread acts on it. */
+static volatile sig_atomic_t headless_stop_requested = 0;
+
+static void
+headless_stop_signal(int)
+{
+    headless_stop_requested = 1;
+}
+
+static void
+headless_power_off(void *)
+{
+    plat_power_off();
+}
+
+static void
+headless_watch_signals(QApplication *app)
+{
+    struct sigaction sa = {};
+
+    sa.sa_handler = headless_stop_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+
+    auto *timer = new QTimer(app);
+    QObject::connect(timer, &QTimer::timeout, [timer] {
+        if (headless_stop_requested) {
+            timer->stop();
+            always_log("Stop signal received; powering off\n");
+            /* plat_power_off() runs on the CPU thread, between quanta. */
+            runctl_call(headless_power_off, nullptr);
+        }
+    });
+    timer->start(100);
+}
+#endif
+
 int
 main(int argc, char *argv[])
 {
@@ -510,6 +556,16 @@ main(int argc, char *argv[])
 #endif
     QSurfaceFormat::setDefaultFormat(fmt);
 
+    /* Headless needs no display server: unless told otherwise, draw
+       offscreen. Decided before Qt picks its platform plugin. */
+    for (int i = 1; i < argc; i++) {
+        if (!strcasecmp(argv[i], "--headless")) {
+            if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+                qputenv("QT_QPA_PLATFORM", "offscreen");
+            break;
+        }
+    }
+
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale::C);
     setlocale(LC_NUMERIC, "C");
@@ -538,7 +594,8 @@ main(int argc, char *argv[])
 #endif
 
     if (!pc_init(argc, argv)) {
-        return 0;
+        /* Headless, the only way to say the machine didn't start. */
+        return headless ? 2 : 0;
     }
 
 #ifdef HAS_COLOR_SCHEME_HINT
@@ -572,6 +629,10 @@ main(int argc, char *argv[])
 #endif
 
     if (!pc_init_roms()) {
+        if (headless) {
+            fprintf(stderr, "%s could not find any usable ROM images.\n", EMU_NAME);
+            return 6;
+        }
         QMessageBox fatalbox(QMessageBox::Icon::Critical, QObject::tr("No ROMs found"),
                              QObject::tr("%1 could not find any usable ROM images.\n\nPlease <a href=\"%2\">download</a> a ROM set and extract it into the \"roms\" directory.").arg(EMU_NAME, EMU_ROMS_URL),
                              QMessageBox::Ok);
@@ -614,7 +675,12 @@ main(int argc, char *argv[])
     }
 
     // UUID / copy / move detection
-    if (!util::compareUuid()) {
+    const bool same_uuid = util::compareUuid();
+    if (!same_uuid && headless) {
+        /* Nobody to ask; leave the UUID and MAC addresses alone. A
+           supervisor that copies VMs passes --assume_copied_vm. */
+        always_log("This machine might have been moved or copied; keeping its UUID and MAC addresses (headless)\n");
+    } else if (!same_uuid) {
         QMessageBox movewarnbox;
         movewarnbox.setIcon(QMessageBox::Icon::Warning);
         movewarnbox.setText(QObject::tr("This machine might have been moved or copied."));
@@ -669,7 +735,9 @@ main(int argc, char *argv[])
     }
 
     /* Warn the user about unsupported configs */
-    if (cpu_override) {
+    if (cpu_override && headless) {
+        always_log("CPU type filtering is disabled for this machine (unsupported configuration)\n");
+    } else if (cpu_override) {
         QMessageBox warningbox(QMessageBox::Icon::Warning, QObject::tr("You are loading an unsupported configuration"),
                                QObject::tr("CPU type filtering based on selected machine is disabled for this emulated machine.\n\nThis makes it possible to choose a CPU that is otherwise incompatible with the selected machine. However, you may run into incompatibilities with the machine BIOS or other software.\n\nEnabling this setting is not officially supported and any bug reports filed may be closed as invalid."),
                                QMessageBox::NoButton);
@@ -693,7 +761,13 @@ main(int argc, char *argv[])
 #endif
 
     main_window = new MainWindow();
-    if (startMaximized) {
+    if (headless) {
+        /* The window exists, for the parts of the UI that need one, but is
+           never shown. */
+#ifndef Q_OS_WINDOWS
+        headless_watch_signals(&app);
+#endif
+    } else if (startMaximized) {
         main_window->showMaximized();
     } else {
         main_window->show();
