@@ -440,6 +440,8 @@ MediaMenu::refresh(QMenu *parentMenu)
         auto *action  = menu->addAction(tr("&Connected"), [this, i] { network_is_connected(i) ? nicDisconnect(i) : nicConnect(i); });
         action->setCheckable(true);
         netMenus[i] = menu;
+        /* Automation can plug and unplug it too: read the state each time. */
+        connect(menu, &QMenu::aboutToShow, this, [this, i] { nicUpdateMenu(i); });
         nicUpdateMenu(i);
     });
 
@@ -2001,7 +2003,6 @@ void
 MediaMenu::nicConnect(int i)
 {
     network_connect(i, 1);
-    ui_sb_update_icon_state(SB_NETWORK | i, 0);
     nicUpdateMenu(i);
     config_save();
 }
@@ -2010,7 +2011,6 @@ void
 MediaMenu::nicDisconnect(int i)
 {
     network_connect(i, 0);
-    ui_sb_update_icon_state(SB_NETWORK | i, 1);
     nicUpdateMenu(i);
     config_save();
 }

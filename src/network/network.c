@@ -423,6 +423,18 @@ network_queue_get_swap(netqueue_t *queue, netpkt_t *dst_pkt)
     return 1;
 }
 
+/* Drops the oldest packet: a cable that is unplugged carries nothing. */
+static int
+network_queue_drop(netqueue_t *queue)
+{
+    if (network_queue_empty(queue))
+        return 0;
+
+    queue->packets[queue->tail].len = 0;
+    queue->tail = (queue->tail + 1) & NET_QUEUE_MASK;
+    return 1;
+}
+
 static int
 network_queue_move(netqueue_t *dst_q, netqueue_t *src_q)
 {
@@ -466,7 +478,12 @@ network_rx_queue(void *priv)
         card->link_state = new_link_state;
     }
 
+    /* With the cable unplugged, frames go nowhere in either direction,
+       whether or not the card model reports the link to the guest. */
+    const bool unplugged = !!(card->link_state & NET_LINK_DOWN);
+
     uint32_t rx_bytes = 0;
+    bool     rx_dropped = false;
     bool     rx_pending = false;
     for (int i = 0; i < NET_QUEUE_LEN; i++) {
         if (card->queued_pkt.len == 0) {
@@ -476,6 +493,12 @@ network_rx_queue(void *priv)
             thread_release_mutex(card->rx_mutex);
             if (!res)
                 break;
+        }
+
+        if (unplugged) {
+            card->queued_pkt.len = 0;
+            rx_dropped           = true;
+            continue;
         }
 
         network_dump_packet(&card->queued_pkt);
@@ -490,6 +513,11 @@ network_rx_queue(void *priv)
     uint32_t tx_bytes = 0;
     thread_wait_mutex(card->tx_mutex);
     for (int i = 0; i < NET_QUEUE_LEN; i++) {
+        if (unplugged) {
+            if (!network_queue_drop(&card->queues[NET_QUEUE_TX_VM]))
+                break;
+            continue;
+        }
         uint32_t bytes = network_queue_move(&card->queues[NET_QUEUE_TX_HOST], &card->queues[NET_QUEUE_TX_VM]);
         if (!bytes)
             break;
@@ -497,7 +525,7 @@ network_rx_queue(void *priv)
     }
     bool tx_pending = !network_queue_empty(&card->queues[NET_QUEUE_TX_HOST]);
     thread_release_mutex(card->tx_mutex);
-    if (tx_pending || (rx_bytes && rx_pending)) {
+    if (tx_pending || ((rx_bytes || rx_dropped) && rx_pending)) {
         /* Notify host of pending TX packets or freed RX space */
         card->host_drv.notify_in(card->host_drv.priv);
     }
@@ -612,7 +640,6 @@ network_attach_internal(void *card_drv, uint8_t *mac, NETRXCB rx,
         // Set link state to disconnected by default
         if (!internal_modem) {
             network_connect(card->card_num, 0);
-            ui_sb_update_icon_state(SB_NETWORK | card->card_num, 1);
         }
 
         // If null fails, something is very wrong
@@ -837,6 +864,11 @@ network_connect(int id, int connect)
     } else {
         net_cards_conf[id].link_state |= NET_LINK_DOWN;
     }
+
+    /* The status bar's (and automation's) "empty" is the unplugged cable;
+       set here so every caller agrees. The card itself hears of it on its
+       next network timer tick. */
+    ui_sb_update_icon_state(SB_NETWORK | id, !connect);
 }
 
 int
