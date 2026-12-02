@@ -159,6 +159,19 @@ device_video_config_migrate(const device_t *dev, const char *old_internal_name, 
     }
 }
 
+/* The configuration section of a device, without the instance number. */
+const char *
+device_config_section(const device_t *dev)
+{
+    /* The INI reader encodes section names in the current locale. Use
+       ASCII keys for these UTF-8 labels and keep the V2200's existing key. */
+    if (!strcmp(dev->name, "Rendition Vérité V1000"))
+        return "Rendition Verite V1000";
+    if (!strcmp(dev->name, "Rendition Vérité V2200"))
+        return "Rendition Verite V2200";
+    return dev->name;
+}
+
 void
 device_set_context(device_context_t *ctx, const device_t *dev, int inst)
 {
@@ -275,13 +288,7 @@ device_set_context(device_context_t *ctx, const device_t *dev, int inst)
         { 0 }
     };
 
-    /* The INI reader encodes section names in the current locale. Use
-       ASCII keys for these UTF-8 labels and keep the V2200's existing key. */
-    const char *name = dev->name;
-    if (!strcmp(name, "Rendition Vérité V1000"))
-        name = "Rendition Verite V1000";
-    else if (!strcmp(name, "Rendition Vérité V2200"))
-        name = "Rendition Verite V2200";
+    const char *name = device_config_section(dev);
 
     ctx->dev      = dev;
     ctx->instance = inst;

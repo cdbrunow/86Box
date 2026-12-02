@@ -111,6 +111,7 @@
 #include <86box/debugger.h>
 #include <86box/automation.h>
 #include <86box/vmlock.h>
+#include <86box/catalog.h>
 #include <86box/renderdefs.h>
 #ifdef USE_VNC
 #    include <86box/vnc.h>
@@ -824,6 +825,7 @@ pc_show_usage(void)
             "--automation-insecure\t\t- TCP: accept clients without a token (any local process,\n"
             "\t\t\t\t  or with --automation-allow-remote anyone, controls the machine)\n"
 #endif
+            "--dump-catalog\t\t- print the machines, CPUs and devices as JSON, and exit\n"
             "--fast-forward\t\t- start with fast forward enabled\n"
             "--lock-check\t\t\t- print whether the VM is running elsewhere (exit 0: free, 3: running)\n"
             "--paused\t\t\t- start with the machine paused\n"
@@ -933,6 +935,7 @@ pc_init(int argc, char *argv[])
     int              lvmp = 0;
     int lang_init = 0;
     int lock_check = 0;
+    int dump_catalog = 0;
 
     /* Grab the executable's full path. */
     plat_get_exe_name(exe_path, sizeof(exe_path) - 1);
@@ -1065,6 +1068,8 @@ usage:
 #endif
         } else if (!strcasecmp(argv[c], "--lock-check")) {
             lock_check = 1;
+        } else if (!strcasecmp(argv[c], "--dump-catalog")) {
+            dump_catalog = 1;
         } else if (!strcasecmp(argv[c], "--fast-forward")) {
             start_fast_forward = 1;
         } else if (!strcasecmp(argv[c], "--paused")) {
@@ -1447,6 +1452,14 @@ usage:
         path_slash(rom_path);
     if (asset_path[0] != '\0')
         path_slash(asset_path);
+
+    /* --dump-catalog: the ROM paths are all a catalog needs. */
+    if (dump_catalog) {
+        /* Keep stdout for the JSON. */
+        if (log_path[0] == '\0')
+            stdlog = stderr;
+        exit(catalog_dump(stdout) ? 1 : 0);
+    }
 
     /* Build the global configuration file path. */
     if (global == NULL) {

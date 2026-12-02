@@ -556,10 +556,11 @@ main(int argc, char *argv[])
 #endif
     QSurfaceFormat::setDefaultFormat(fmt);
 
-    /* Headless needs no display server: unless told otherwise, draw
-       offscreen. Decided before Qt picks its platform plugin. */
+    /* Headless (and --dump-catalog, which opens no window) needs no
+       display server: unless told otherwise, draw offscreen. Decided
+       before Qt picks its platform plugin. */
     for (int i = 1; i < argc; i++) {
-        if (!strcasecmp(argv[i], "--headless")) {
+        if (!strcasecmp(argv[i], "--headless") || !strcasecmp(argv[i], "--dump-catalog")) {
             if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
                 qputenv("QT_QPA_PLATFORM", "offscreen");
             break;

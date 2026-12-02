@@ -221,6 +221,7 @@ extern "C" {
 
 extern void  device_init(void);
 extern void  device_video_config_migrate(const device_t *device, const char *old_internal_name, int inst);
+extern const char *device_config_section(const device_t *dev);
 extern void  device_set_context(device_context_t *ctx, const device_t *dev, int inst);
 extern void  device_context(const device_t *dev);
 extern void  device_context_inst(const device_t *dev, int inst);

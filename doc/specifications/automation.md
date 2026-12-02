@@ -312,6 +312,9 @@ doesn't have); 3 if the VM is already running in another process (see
 `--lock-check`); 6 if no ROMs were found; 255 after a fatal error (see
 below).
 
+To list the machines and devices a configuration can name, see
+[`--dump-catalog`](catalog.md).
+
 ## When 86Box stops
 
 On a fatal error, 86Box writes the message to its log and closes the
