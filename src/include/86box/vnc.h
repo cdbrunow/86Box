@@ -19,10 +19,17 @@
 extern "C" {
 #endif
 
+#define VNC_DEFAULT_PORT 5900
+
+extern int  vnc_port;        /* TCP port to listen on (--vnc-port) */
+extern char vnc_listen[256]; /* address to listen on (--vnc-listen) */
+extern int  vnc_no_pause;    /* keep running with no client (--vnc-no-pause) */
+
 extern int  vnc_init(void *);
 extern void vnc_close(void);
 extern void vnc_resize(int x, int y);
 extern int  vnc_pause(void);
+extern int  vnc_get_port(void); /* the port, or -1 if the server isn't running */
 
 extern void vnc_kbinput(int, int);
 

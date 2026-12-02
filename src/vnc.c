@@ -37,6 +37,11 @@
 #define VNC_MIN_Y 200
 #define VNC_MAX_Y 2048
 
+/* Set from the command line (--vnc-port, --vnc-listen, --vnc-no-pause). */
+int  vnc_port          = VNC_DEFAULT_PORT;
+char vnc_listen[256]   = "127.0.0.1";
+int  vnc_no_pause      = 0;
+
 static rfbScreenInfoPtr rfb = NULL;
 static int              clients;
 static int              updatingSize;
@@ -126,7 +131,8 @@ vnc_clientgone(UNUSED(rfbClientPtr cl))
         plat_mouse_capture(0);
 #endif
 
-        runctl_pause(RUN_PAUSE_REMOTE);
+        if (!vnc_no_pause)
+            runctl_pause(RUN_PAUSE_REMOTE);
     }
 }
 
@@ -193,6 +199,38 @@ vnc_blit(int x, int y, int w, int h, int monitor_index)
         rfbMarkRectAsModified(rfb, 0, 0, allowedX, allowedY);
 }
 
+/* Where to listen, from vnc_listen: an IPv4 or IPv6 address, "localhost"
+   (both loopbacks) or "any" (every interface, both families). */
+static int
+vnc_set_listen(rfbScreenInfoPtr scr)
+{
+    static char addr6[256];
+    const char *a = vnc_listen;
+
+    scr->port     = vnc_port;
+    scr->ipv6port = vnc_port;
+    if (!strcmp(a, "") || !strcmp(a, "any") || !strcmp(a, "*")) {
+        scr->listenInterface  = htonl(INADDR_ANY);
+        scr->listen6Interface = NULL; /* in6addr_any */
+        return 1;
+    }
+    if (!strcmp(a, "localhost")) {
+        scr->listenInterface  = htonl(INADDR_LOOPBACK);
+        scr->listen6Interface = "::1";
+        return 1;
+    }
+    if (strchr(a, ':')) {
+        /* IPv6 only. */
+        snprintf(addr6, sizeof(addr6), "%s", a);
+        scr->listen6Interface = addr6;
+        scr->port             = 0;
+        return 1;
+    }
+    /* IPv4 only. */
+    scr->ipv6port = 0;
+    return rfbStringToAddr((char *) a, &scr->listenInterface);
+}
+
 /* Initialize VNC for operation. */
 int
 vnc_init(UNUSED(void *arg))
@@ -211,7 +249,8 @@ vnc_init(UNUSED(void *arg))
         32, 32, 0, 1, 255, 255, 255, 16, 8, 0, 0, 0
     };
 
-    runctl_pause(RUN_PAUSE_REMOTE);
+    if (!vnc_no_pause)
+        runctl_pause(RUN_PAUSE_REMOTE);
     cgapal_rebuild_monitor(0);
 
     if (rfb == NULL) {
@@ -235,7 +274,14 @@ vnc_init(UNUSED(void *arg))
         rfb->width  = allowedX;
         rfb->height = allowedY;
 
+        if (!vnc_set_listen(rfb))
+            fatal("VNC: bad listen address \"%s\"\n", vnc_listen);
+
         rfbInitServer(rfb);
+        if ((rfb->listenSock == RFB_INVALID_SOCKET) && (rfb->listen6Sock == RFB_INVALID_SOCKET))
+            fatal("VNC: cannot listen on %s port %d\n", vnc_listen, vnc_port);
+        pclog("VNC: listening on %s port %d%s\n", vnc_listen, vnc_port,
+              vnc_no_pause ? ", running without clients" : "");
 
         rfbRunEventLoop(rfb, -1, TRUE);
     }
@@ -305,7 +351,15 @@ vnc_resize(int x, int y)
 int
 vnc_pause(void)
 {
+    if (vnc_no_pause)
+        return 0;
     return ((clients > 0) ? 0 : 1);
+}
+
+int
+vnc_get_port(void)
+{
+    return rfb ? vnc_port : -1;
 }
 
 void

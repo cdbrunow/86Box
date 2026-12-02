@@ -111,6 +111,9 @@
 #include <86box/debugger.h>
 #include <86box/automation.h>
 #include <86box/vmlock.h>
+#ifdef USE_VNC
+#    include <86box/vnc.h>
+#endif
 #include <86box/pc_block.h>
 #ifdef USE_AUTOMATION
 #    define AUTOMATION_ACTIVE (automation_path[0] != '\0')
@@ -820,6 +823,12 @@ pc_show_usage(void)
             "--fast-forward\t\t- start with fast forward enabled\n"
             "--lock-check\t\t\t- print whether the VM is running elsewhere (exit 0: free, 3: running)\n"
             "--paused\t\t\t- start with the machine paused\n"
+#ifdef USE_VNC
+            "--vnc-port n\t\t\t- VNC renderer: listen on TCP port n (default 5900)\n"
+            "--vnc-listen addr\t\t- VNC renderer: listen on addr (default 127.0.0.1;\n"
+            "\t\t\t\t   localhost, an IPv6 address, or any)\n"
+            "--vnc-no-pause\t\t\t- VNC renderer: keep running with no client connected\n"
+#endif
             "-A or --assetpath path\t\t- set 'path' to be asset path\n"
 #ifdef SHOW_EXTRA_PARAMS
             "-C or --config path\t\t- set 'path' to be config file\n"
@@ -1032,6 +1041,20 @@ usage:
             automation_allow_remote = 1;
         } else if (!strcasecmp(argv[c], "--automation-insecure")) {
             automation_insecure = 1;
+#endif
+#ifdef USE_VNC
+        } else if (!strcasecmp(argv[c], "--vnc-port")) {
+            if ((c + 1) == argc)
+                goto usage;
+            vnc_port = atoi(argv[++c]);
+            if ((vnc_port <= 0) || (vnc_port > 65535))
+                goto usage;
+        } else if (!strcasecmp(argv[c], "--vnc-listen")) {
+            if ((c + 1) == argc)
+                goto usage;
+            snprintf(vnc_listen, sizeof(vnc_listen), "%s", argv[++c]);
+        } else if (!strcasecmp(argv[c], "--vnc-no-pause")) {
+            vnc_no_pause = 1;
 #endif
         } else if (!strcasecmp(argv[c], "--lock-check")) {
             lock_check = 1;

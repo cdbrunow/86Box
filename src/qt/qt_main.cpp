@@ -64,6 +64,9 @@ extern "C" {
 #include <86box/video.h>
 #include <86box/version.h>
 #include <86box/renderdefs.h>
+#ifdef USE_VNC
+#    include <86box/vnc.h>
+#endif
 }
 
 #ifdef Q_OS_WINDOWS
@@ -824,7 +827,7 @@ main(int argc, char *argv[])
 
         /* The VNC renderer starts paused until a client connects. */
 #ifdef USE_VNC
-        if (vid_api == RENDERER_VNC)
+        if ((vid_api == RENDERER_VNC) && !vnc_no_pause)
             runctl_pause(RUN_PAUSE_REMOTE);
 #endif
 

@@ -94,6 +94,9 @@ typedef int sock_t;
 #ifdef USE_GDBSTUB
 #    include <86box/gdbstub.h>
 #endif
+#ifdef USE_VNC
+#    include <86box/vnc.h>
+#endif
 
 #define AUTOMATION_PROTOCOL 1
 #define REQ_MAX             4096
@@ -849,6 +852,10 @@ cmd_info(void)
     sb_printf(&resp, "]");
 #ifdef USE_GDBSTUB
     sb_printf(&resp, ",\"gdbstub_port\":%d", gdbstub_port);
+#endif
+#ifdef USE_VNC
+    if (vnc_get_port() > 0)
+        sb_printf(&resp, ",\"vnc_port\":%d", vnc_get_port());
 #endif
     sb_printf(&resp, ",\"hard_resets\":%u,\"soft_resets\":%u,\"last_reset_ms\":%llu,\"speed_percent\":%d,"
                      "\"ms\":%llu,\"frames\":%llu,\"held\":%s,\"paused\":%s,\"w\":%d,\"h\":%d}",
