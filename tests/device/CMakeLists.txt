@@ -84,3 +84,18 @@ if(BUILD_TESTING)
 endif()
 
 add_subdirectory(modem)
+
+if(BUILD_TESTING AND NOT WIN32)
+    add_executable(char_pipe_tests
+        char_pipe_test.cpp
+        ../../src/char/char_pipe.c
+    )
+    target_compile_definitions(char_pipe_tests PRIVATE IS_TEST)
+    target_include_directories(char_pipe_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    target_link_libraries(char_pipe_tests PRIVATE GTest::gtest_main)
+    include(GoogleTest)
+    gtest_discover_tests(char_pipe_tests)
+endif()
