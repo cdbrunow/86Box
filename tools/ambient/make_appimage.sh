@@ -4,9 +4,12 @@
 # add the two libraries 86Box loads at runtime, and let linuxdeploy (with its
 # Qt plugin) bundle everything else.
 #
-# usage: tools/ambient/make_appimage.sh [build dir] [assets dir]
+# usage: tools/ambient/make_appimage.sh [build dir] [assets dir] [roms dir]
 #   build dir   default: build
 #   assets dir  optional: bundle these assets (sounds etc.) inside the AppImage
+#   roms dir    optional: bundle this ROM set too. ROM images are copyrighted:
+#               keep such an AppImage for your own use, don't share it.
+#               ROMs in your own ROM folders still take priority.
 #
 # Run it from the 86Box checkout after `cmake --build build`. Debian/Ubuntu
 # paths; needs curl and sha256sum. Writes 86Box-<commit>-Linux-<arch>.AppImage.
@@ -14,6 +17,7 @@ set -eu
 
 BUILD=${1:-build}
 ASSETS=${2:-}
+ROMS=${3:-}
 ARCH=$(uname -m)                       # x86_64 or aarch64
 TOOLS=${TOOLS:-$PWD/$BUILD/appimage-tools}
 APPDIR=$PWD/$BUILD/AppDir
@@ -51,7 +55,13 @@ if [ -n "$ASSETS" ]; then
     (cd "$ASSETS" && tar --exclude=.git -cf - .) | (cd "$APPDIR/usr/share/86Box/assets" && tar -xf -)
 fi
 
-# 5. Bundle the libraries and Qt, and make the AppImage
+# 5. Optional: bundle a ROM set ($APPDIR/usr/share/86Box/roms)
+if [ -n "$ROMS" ]; then
+    mkdir -p "$APPDIR/usr/share/86Box/roms"
+    (cd "$ROMS" && tar --exclude=.git -cf - .) | (cd "$APPDIR/usr/share/86Box/roms" && tar -xf -)
+fi
+
+# 6. Bundle the libraries and Qt, and make the AppImage
 QMAKE=${QMAKE:-$(command -v qmake6 || echo /usr/lib/qt6/bin/qmake)}
 export QMAKE
 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT="$OUT" PATH="$TOOLS:$PATH" \

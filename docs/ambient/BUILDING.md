@@ -63,12 +63,15 @@ checksum-verified versions upstream uses) bundle the rest.
 
 ```sh
 cmake --build build
-tools/ambient/make_appimage.sh build ../assets   # assets optional: bundles the sounds
-./86Box-<commit>-Linux-x86_64.AppImage --rompath ../roms
+tools/ambient/make_appimage.sh build ../assets ../roms   # assets and roms optional
+./86Box-<commit>-Linux-x86_64.AppImage
 ```
 
-With the assets argument the sounds are inside the AppImage (about 83 MB,
-against 61 MB without), so no `--assetpath` is needed. ROMs aren't bundled.
+The optional arguments bundle the sounds and the ROM set inside the
+AppImage, so it needs no `--assetpath` or `--rompath` (about 61 MB bare,
+83 MB with assets, 187 MB with both). ROMs in your own ROM folders still take
+priority over the bundled ones. **ROM images are copyrighted:** an AppImage
+with ROMs is for your own use; don't share it.
 Its working files go under `build/` (`AppDir`, `appimage-tools`).
 
 An AppImage runs on distributions with the same or a newer glibc than the
