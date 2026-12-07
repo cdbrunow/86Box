@@ -54,6 +54,28 @@ To build locally, change those three `QT_VERSION_CHECK(6, 0, 0)` guards to
 do with ambient sounds, and the plan says to stay in scope. On a distro with
 Qt ≥ 6.7 you don't need it.
 
+### Making an AppImage
+
+After building, `tools/ambient/make_appimage.sh` packages it the way
+upstream's Linux CI does: install into an AppDir, add the two libraries 86Box
+loads at runtime, and let `linuxdeploy` (with its Qt plugin, the pinned,
+checksum-verified versions upstream uses) bundle the rest.
+
+```sh
+cmake --build build
+tools/ambient/make_appimage.sh build ../assets   # assets optional: bundles the sounds
+./86Box-<commit>-Linux-x86_64.AppImage --rompath ../roms
+```
+
+With the assets argument the sounds are inside the AppImage (about 83 MB,
+against 61 MB without), so no `--assetpath` is needed. ROMs aren't bundled.
+Its working files go under `build/` (`AppDir`, `appimage-tools`).
+
+An AppImage runs on distributions with the same or a newer glibc than the
+one it was built on, so build it on the oldest system you want it to run on
+(upstream CI uses Ubuntu 26.04). On a system without FUSE, run it with
+`APPIMAGE_EXTRACT_AND_RUN=1`. The script uses Debian/Ubuntu library paths.
+
 ## 3. Point 86Box at the assets fork
 
 `asset_fopen()` (`src/mem/rom.c` ~L205) turns a path starting with
