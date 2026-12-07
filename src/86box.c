@@ -1291,6 +1291,18 @@ usage:
 
     plat_init_rom_paths();
 
+#if !defined(__APPLE__) && !defined(_WIN32)
+    // Add the ROM paths within the AppImage, as for assets below. They come
+    // after the user's own ROM folders, so ROMs installed there win.
+    p = getenv("APPDIR");
+    if (p && (p[0] != '\0')) {
+        path_append_filename(temp, p, "usr/local/share/" EMU_NAME "/roms");
+        rom_add_path(temp);
+        path_append_filename(temp, p, "usr/share/" EMU_NAME "/roms");
+        rom_add_path(temp);
+    }
+#endif
+
     // Add the VM-local asset path.
     path_append_filename(temp, vm_path, "assets");
     asset_add_path(temp);
