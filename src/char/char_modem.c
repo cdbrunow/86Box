@@ -2610,6 +2610,8 @@ modem_dial(modem_t *modem, const char *str)
                           modem_dial_sound_arg(modem) | MODEM_SOUND_DIAL_CONNECT_AFTER);
     } else {
         char buf[NUMBER_BUFFER_SIZE] = "";
+        /* Decided now: str may be numberinprogress, which is cleared below. */
+        const bool allowed = modem_dial_allow_permits(&modem->dial_allow, str);
         strncpy(buf, str, sizeof(buf) - 1);
         strncpy(modem->lastnumber, str, sizeof(modem->lastnumber) - 1);
         modem_log(modem->log, "Connecting to %s...\n", buf);
@@ -2634,9 +2636,9 @@ modem_dial(modem_t *modem, const char *str)
                                     + modem_sound_handshake_for(modem->sound, modem->dte_baudrate);
         modem_sound_event(modem->sound, MODEM_SOUND_DIAL, sound_number,
                   modem_dial_sound_arg(modem));
-        if (!modem_dial_allow_permits(&modem->dial_allow, str)) {
+        if (!allowed) {
             /* Refused before any socket or name lookup, as a failed connect. */
-            modem_log(modem->log, "Dialling %s refused: not in dial_allow\n", str);
+            modem_log(modem->log, "Dialling %s refused: not in dial_allow\n", modem->lastnumber);
             modem_send_res(modem, ResNOCARRIER);
             modem_enter_idle_state(modem);
             modem_sound_event(modem->sound, MODEM_SOUND_BUSY, NULL, 0);
