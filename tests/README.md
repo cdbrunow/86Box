@@ -65,6 +65,24 @@ wraparound, overflow counters, failed-swap ownership, burst retention,
 partial deferred merges, FIFO ordering, backend wakeups and unchanged
 16-frame batches and link pacing. They do not measure guest SMB throughput.
 
+# Modem listen address and dial-out allow list
+
+Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^ModemDialAllow\.' --output-on-failure`.
+The tests check the strict dotted-quad parser behind `listen_addr` and
+`dial_allow`, targets with and without a port, and that the list refuses
+every target not on it, host names and other spellings of an address
+included, keeps at most 32 entries, and still refuses everything when no
+entry parses. See
+[the modem's listen and dial keys](../doc/specifications/modem-listen-and-dial.md).
+
+`device/modem/char_modem_dial_smoke.py` checks the same keys through the
+real modem in a headless build: it boots `vli486sv2g` from a floppy whose
+boot sector is a serial terminal, types `AT` commands through the
+automation socket and reads the results from the screen. It needs `nasm`
+and the ROM set:
+`python3 tests/device/modem/char_modem_dial_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Realtek RTL8139C+ receive flow control
 
 Build `rtl8139_rx_tests` with `BUILD_TESTING=ON`, then run

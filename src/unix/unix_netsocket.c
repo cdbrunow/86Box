@@ -47,6 +47,12 @@ plat_netsocket_create(int type)
 SOCKET
 plat_netsocket_create_server(int type, unsigned short port)
 {
+    return plat_netsocket_create_server_addr(type, 0, port);
+}
+
+SOCKET
+plat_netsocket_create_server_addr(int type, uint32_t addr, unsigned short port)
+{
     struct sockaddr_in sock_addr;
     SOCKET             fd  = -1;
     int                yes = 1;
@@ -61,7 +67,7 @@ plat_netsocket_create_server(int type, unsigned short port)
     memset(&sock_addr, 0, sizeof(struct sockaddr_in));
 
     sock_addr.sin_family      = AF_INET;
-    sock_addr.sin_addr.s_addr = INADDR_ANY;
+    sock_addr.sin_addr.s_addr = htonl(addr);
     sock_addr.sin_port        = htons(port);
 
     /* A connection this end closed (a modem hanging up) leaves the port in

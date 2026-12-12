@@ -36,3 +36,7 @@ SOCKET plat_netsocket_create_server(UNUSED(int type), UNUSED(unsigned short port
 {
     return (SOCKET) -1;
 }
+SOCKET plat_netsocket_create_server_addr(UNUSED(int type), UNUSED(uint32_t addr), UNUSED(unsigned short port))
+{
+    return (SOCKET) -1;
+}
