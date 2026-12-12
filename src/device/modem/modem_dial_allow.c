@@ -92,8 +92,10 @@ modem_dial_allow_init(modem_dial_allow_t *allow, const char *list)
     int               skipped      = 0;
 
     memset(allow, 0, sizeof(*allow));
-    if (!list)
+    if (!list || !list[0])
         return 0;
+    /* Any value at all restricts dialling, even one with no entry. */
+    allow->restricted = true;
 
     while (*list) {
         size_t len;
@@ -103,7 +105,6 @@ modem_dial_allow_init(modem_dial_allow_t *allow, const char *list)
         len = strcspn(list, separators);
         if (len == 0)
             break;
-        allow->restricted = true;
         if (len < sizeof(entry) && allow->count < MODEM_DIAL_ALLOW_MAX) {
             memcpy(entry, list, len);
             entry[len] = '\0';

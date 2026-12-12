@@ -37,9 +37,10 @@ bool modem_parse_ipv4_addr(const char *str, uint32_t *addr);
 bool modem_parse_dial_target(const char *str, modem_dial_target_t *target);
 
 /* Fills the allow list from the `dial_allow` value: entries separated by
-   commas, spaces or tabs. An empty or missing value leaves dialling
-   unrestricted. Entries that don't parse are skipped, so a value with no
-   valid entry refuses every dial. Returns the number of skipped entries. */
+   commas, spaces or tabs. Only an empty or missing value leaves dialling
+   unrestricted; any other value restricts it, and entries that don't parse
+   are skipped, so a value with no valid entry (`none`, `,`) refuses every
+   dial. Returns the number of skipped entries. */
 int modem_dial_allow_init(modem_dial_allow_t *allow, const char *list);
 
 /* Whether `ATD` may connect to this dial string (after the phonebook). */

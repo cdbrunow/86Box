@@ -44,7 +44,7 @@ TEST(ModemDialAllow, ParsesTargetsWithDefaultPort)
 TEST(ModemDialAllow, EmptyOrMissingListAllowsEverything)
 {
     modem_dial_allow_t allow;
-    for (const char *list : { (const char *) nullptr, "", "  ,\t, " }) {
+    for (const char *list : { (const char *) nullptr, "" }) {
         EXPECT_EQ(modem_dial_allow_init(&allow, list), 0);
         EXPECT_FALSE(allow.restricted);
         EXPECT_TRUE(modem_dial_allow_permits(&allow, "example.com:80"));
@@ -83,6 +83,18 @@ TEST(ModemDialAllow, BadEntriesAreSkippedAndStillRestrict)
     EXPECT_EQ(allow.count, 0);
     EXPECT_FALSE(modem_dial_allow_permits(&allow, "127.0.0.1:2323"));
     EXPECT_FALSE(modem_dial_allow_local_ip(&allow));
+}
+
+TEST(ModemDialAllow, SeparatorsAloneStillRestrict)
+{
+    modem_dial_allow_t allow;
+    for (const char *list : { ",", " ", "  ,\t, " }) {
+        EXPECT_EQ(modem_dial_allow_init(&allow, list), 0) << list;
+        EXPECT_TRUE(allow.restricted) << list;
+        EXPECT_EQ(allow.count, 0) << list;
+        EXPECT_FALSE(modem_dial_allow_permits(&allow, "127.0.0.1:2323")) << list;
+        EXPECT_FALSE(modem_dial_allow_local_ip(&allow)) << list;
+    }
 }
 
 TEST(ModemDialAllow, KeepsAtMostMaxEntries)

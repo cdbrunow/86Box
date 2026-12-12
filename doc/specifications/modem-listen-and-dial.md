@@ -15,8 +15,8 @@ dial_allow = 127.0.0.1:2323, 127.0.0.1:2324
 
 Both are empty by default, and then nothing changes: the modem listens on
 every interface and dials anywhere, as before. They are in the device's
-settings ("Listen only on this IPv4 address", "Dial out only to these
-a.b.c.d:port"). The older `modem` device (`net_modem.c`) doesn't have
+settings ("Listen only on this IPv4 address (empty: all)", "Dial out
+only to these a.b.c.d:port (empty: any)"). The older `modem` device (`net_modem.c`) doesn't have
 them.
 
 ## `listen_addr`
@@ -27,7 +27,7 @@ leading zeros. The listening socket binds to that address only, so with
 
 A value that isn't such an address (a host name, `::1`, `127.1`) makes the
 modem not listen at all, and the log says so. It never falls back to every
-interface.
+interface; only an empty value or `0.0.0.0` itself listens on all of them.
 
 ## `dial_allow`
 
@@ -53,15 +53,23 @@ of them:
   gets `NO CARRIER` at once while the list is set. The ISP's call back
   only follows a session it started, so it never happens either.
 
-Entries that don't parse are skipped, and the log counts them. A value
-with no valid entry, such as `none`, still counts as set: every dial is
-refused.
+Entries that don't parse are skipped, and the log counts them. Any value
+that isn't empty counts as set, so one with no valid entry (`none`, or
+only commas and spaces) refuses every dial.
+
+An entry is compared as written: `0.0.0.0:2323` allows dialling
+`0.0.0.0:2323`, which most systems connect to the local host, so list the
+address the far end listens on instead.
 
 ## Tests
 
 `modem_dial_allow_tests` checks the parser and the list (see
 `tests/README.md`). `tests/device/modem/char_modem_dial_smoke.py` boots a
 headless machine whose floppy is a small serial terminal, types `AT`
-commands through the automation socket, and checks each case above
-against the real modem, and that without the keys the modem behaves as
-before.
+commands through the automation socket, and checks against the real
+modem: an allowed target typed and through the phonebook; refused
+targets (another port, the modem's own port, a host name, `0.0.0.0`, the
+virtual ISP, a phonebook number for another port, an outside address);
+`listen_addr = 127.0.0.1`; and the old behaviour without the keys. The
+12-digit form, `ATDL`, `;` and the values that refuse everything are
+covered by the unit tests' parser cases or not at all end to end.
