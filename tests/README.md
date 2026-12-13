@@ -93,6 +93,23 @@ Its cases `p` to `r` check the `+++` escape through the real modem in an
 answered and a dialled call, and after a lone `+`; `char_modem_tests` and
 `net_modem_tests` check the escape's guard time on its own.
 
+# Modem speaker recordings
+
+Build `modem_sound_recordings_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^ModemSoundRecordings\.' --output-on-failure`.
+The tests write made-up WAVs into a temporary asset folder, read them
+with the real `sound_load_wav`, and check which recording plays for the
+dial tone, digits, ringback, busy tone, ring and handshake, sample by
+sample under `ATM` and `ATL`; that the handshake's length, and so
+`CONNECT`, follows its recording; and that a missing file or a region
+other than North America keeps the sound made in code.
+`modem_sound_tests_*` (`ModemSound.*`) cover the sounds made in code.
+With `--assetpath <folder>` holding `sounds/modem/`,
+`device/modem/char_modem_dial_smoke.py` adds case `s`: an answered
+V.32bis call whose `CONNECT` and recorded `main` audio follow
+`handshake/v32bis.wav`. See
+[the modem speaker's recordings](../doc/specifications/modem-recordings.md).
+
 # Realtek RTL8139C+ receive flow control
 
 Build `rtl8139_rx_tests` with `BUILD_TESTING=ON`, then run
