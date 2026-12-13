@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""End-to-end smoke test of the char_modem `listen_addr` and `dial_allow` keys.
+"""End-to-end smoke test of the char_modem `listen_addr` and `dial_allow` keys,
+and of telephone numbers written with punctuation finding a phonebook entry.
 
 What it checks
 --------------
@@ -24,6 +25,10 @@ Restricted machine: COM1's modem has
     g  ATDT0.0.0.0                  NO CARRIER (no virtual ISP)
     h  ATDT0.0.0.0:<gateway>        NO CARRIER
     i  ATDT10.255.255.1:23          NO CARRIER within 20 s
+    l  ATDT555-0142 (phonebook)     CONNECT (`-` is ignored in the lookup)
+    m  ATDT(555) 0142 (phonebook)   CONNECT (parentheses and space too)
+    n  ATDT555-0143 (no entry)      NO CARRIER, no listener touched
+    o  ATDT555-0199 (phonebook)     NO CARRIER (other port, not allowed)
     j  listen socket bound to 127.0.0.1 only (/proc/net/tcp shows
        0100007F, not 00000000), and a connect to the host's
        non-loopback IPv4 address on listen_port is refused
@@ -31,6 +36,7 @@ Restricted machine: COM1's modem has
 Legacy machine (case k): neither key set, the old behaviour:
     k-a  ATDT127.0.0.1:<gateway>    CONNECT
     k-c  ATDT127.0.0.1:<other>      CONNECT, other listener saw it
+    k-l  ATDT555-0142 (phonebook)   CONNECT
     k-j  listen socket bound to 0.0.0.0
 
 How to run
@@ -90,7 +96,8 @@ for _row, _base in (("1234567890-=", 0x02), ("qwertyuiop", 0x10),
     for _i, _ch in enumerate(_row):
         _PLAIN[_ch] = _base + _i
 _PLAIN[" "] = 0x39
-_SHIFTED = {"+": _PLAIN["="], ":": _PLAIN[";"], "!": _PLAIN["1"]}
+_SHIFTED = {"+": _PLAIN["="], ":": _PLAIN[";"], "!": _PLAIN["1"],
+            "(": _PLAIN["9"], ")": _PLAIN["0"]}
 
 
 def scancodes(ch):
@@ -626,6 +633,8 @@ def run_machine(args, res, legacy, log):
                       {gateway: 1, other: 0}, "HELLO-GATEWAY")
             case_dial(term, res, "k-c", "127.0.0.1:%d" % other.port, "CONNECT",
                       CONNECT_TIMEOUT, {gateway: 0, other: 1})
+            case_dial(term, res, "k-l", "555-0142", "CONNECT", CONNECT_TIMEOUT,
+                      {gateway: 1, other: 0}, "HELLO-GATEWAY")
             case_bind(res, "k-j", listen_port, want_loopback_only=False)
         else:
             print("-- restricted machine (listen_addr 127.0.0.1, dial_allow %s)" % gw, flush=True)
@@ -643,6 +652,12 @@ def run_machine(args, res, legacy, log):
             case_dial(term, res, "h", "0.0.0.0:%d" % gateway.port, "NO CARRIER",
                       REFUSE_TIMEOUT, both)
             case_dial(term, res, "i", "10.255.255.1:23", "NO CARRIER", QUICK_TIMEOUT, both)
+            case_dial(term, res, "l", "555-0142", "CONNECT", CONNECT_TIMEOUT,
+                      {gateway: 1, other: 0}, "HELLO-GATEWAY")
+            case_dial(term, res, "m", "(555) 0142", "CONNECT", CONNECT_TIMEOUT,
+                      {gateway: 1, other: 0}, "HELLO-GATEWAY")
+            case_dial(term, res, "n", "555-0143", "NO CARRIER", REFUSE_TIMEOUT, both)
+            case_dial(term, res, "o", "555-0199", "NO CARRIER", REFUSE_TIMEOUT, both)
             # Last: on a build that listens everywhere the probe makes the modem ring.
             case_bind(res, "j", listen_port, want_loopback_only=True)
     finally:
