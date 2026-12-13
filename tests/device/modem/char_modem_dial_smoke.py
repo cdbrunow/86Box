@@ -40,6 +40,17 @@ Restricted machine: COM1's modem has
        0100007F, not 00000000), and a connect to the host's
        non-loopback IPv4 address on listen_port is refused
 
+Recordings machine (case s, only with --assetpath): COM1's modem has
+sound_standard = 5 (V.32bis), and 86Box gets --assetpath, a folder with
+sounds/modem/ as Carrier Detect's `cdtool sounds import` writes it:
+    s  `audio start`, a caller connects to listen_port, the guest answers
+       at RING (ATA): CONNECT comes as long after the ATA's Enter
+       (emulated time) as handshake/v32bis.wav lasts (within 25 ms), plus
+       the 250 ms an answering modem holds its output after carrier, and
+       `main` correlates (0.9 or more) with that file x 0.75 x 6050 (ATL2),
+       starting within an audio block (25 ms) of the ATA and ending within
+       50 ms of CONNECT, at the file's peak level; then `main` is silent
+
 Legacy machine (case k): neither key set, the old behaviour:
     k-a  ATDT127.0.0.1:<gateway>    CONNECT
     k-c  ATDT127.0.0.1:<other>      CONNECT, other listener saw it
@@ -54,7 +65,9 @@ How to run
 The 86Box build needs automation (-D AUTOMATION=ON); `nasm` must be on PATH
 (or given with --nasm). By default both machines run, one after the other;
 --restricted or --legacy runs one, and --only a comma-separated list of
-cases (the legacy machine's k cases always run on it). Prints one
+cases (the legacy machine's k cases always run on it). --assetpath adds
+the recordings machine (case s); the other machines run without an asset
+path, so their modems make their sounds in code. Prints one
 PASS/FAIL line per case and exits 0 when all pass, 1 when any fails, 2
 when the harness itself can't run (the machine doesn't boot, 86Box won't
 start). A run takes a few minutes:
@@ -65,11 +78,16 @@ every call waits for the modem's simulated dialling, ring and handshake.
 `key down|up <set-1 scancodes>`; `text` gives `chars` as hex per row;
 `panel` gives `serial[]` with `dcd`; `serial hangup <port>` replies
 `was_connected`; `quit` powers off and exits 0; `--vnc-port`/`--vnc-no-pause`
-for builds with the VNC renderer.
+for builds with the VNC renderer; replies carry `ms`, the emulated time, and
+`key` replies 2 ms after its last key; `wait text` replies when the text shows; `audio start <dir>` and `audio stop` write `<dir>/main.wav`
+(16-bit stereo) and give its `start_ms` and `rate`.
 """
 
 import argparse
+import array
 import json
+import math
+import operator
 import os
 import random
 import shutil
@@ -252,7 +270,7 @@ class Caller:
 class Machine:
     """One 86Box process run headless, driven over its automation socket."""
 
-    def __init__(self, exe, rompath, vmdir, log):
+    def __init__(self, exe, rompath, vmdir, log, assetpath=None):
         self.vmdir = vmdir
         self.sock_path = os.path.join(vmdir, "automation.sock")
         self.log_path = os.path.join(vmdir, "86box.log")
@@ -265,6 +283,8 @@ class Machine:
                "-P", vmdir]
         if rompath:
             cmd += ["-R", rompath]
+        if assetpath:
+            cmd += ["--assetpath", assetpath]
         self.cmd = cmd
 
     def start(self):
@@ -752,6 +772,179 @@ def case_bind(res, name, listen_port, want_loopback_only):
     res.report(name, not problems, detail)
 
 
+# Case s: the recorded handshake.
+
+HANDSHAKE_WAV = "sounds/modem/handshake/v32bis.wav"
+SPEAKER_ATL2 = 11000 * 0.55   # modem_sound_get_buffer's gain after ATZ
+HANDSHAKE_FACTOR = 0.75       # a handshake recording's factor
+AUDIO_BLOCK_MS = 25           # main is made in blocks of about 20 ms, and an event the
+                              # modem's speaker takes in a block sounds from its start,
+                              # so the handshake can start up to a block before ATA
+ANSWER_WARMUP_MS = 250        # char_modem's in_warmup: an answering modem holds its
+                              # output to the DTE, CONNECT included, this long after
+                              # the handshake ends and carrier comes up
+
+
+def read_wav(path):
+    """(rate, channels, samples) of a 16-bit PCM WAV (first fmt and data chunks)."""
+    with open(path, "rb") as f:
+        b = f.read()
+    if b[:4] != b"RIFF" or b[8:12] != b"WAVE":
+        raise HarnessError("%s isn't a WAV" % path)
+    i, rate, ch, data = 12, None, None, None
+    while i + 8 <= len(b):
+        cid, size = b[i:i + 4], int.from_bytes(b[i + 4:i + 8], "little")
+        if cid == b"fmt " and rate is None:
+            ch = int.from_bytes(b[i + 10:i + 12], "little")
+            rate = int.from_bytes(b[i + 12:i + 16], "little")
+            if int.from_bytes(b[i + 22:i + 24], "little") != 16:
+                raise HarnessError("%s isn't 16-bit" % path)
+        elif cid == b"data" and data is None:
+            data = b[i + 8:i + 8 + size]
+        i += 8 + size + (size & 1)
+    if rate is None or data is None:
+        raise HarnessError("%s has no fmt or data chunk" % path)
+    samples = array.array("h")
+    samples.frombytes(data[:len(data) // 2 * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return rate, ch, samples
+
+
+def correlation(sig, ref, lag, ref_energy):
+    """Normalised cross-correlation of ref against sig[lag:lag + len(ref)]."""
+    part = sig[lag:lag + len(ref)]
+    if lag < 0 or len(part) < len(ref):
+        return 0.0
+    energy = sum(map(operator.mul, part, part))
+    if not energy or not ref_energy:
+        return 0.0
+    return sum(map(operator.mul, part, ref)) / math.sqrt(energy * ref_energy)
+
+
+def best_lag(sig, ref, lo, hi):
+    """The lag in [lo, hi) where ref best matches sig, and its correlation.
+
+    Every lag is tried with the first 0.5 s of ref, then the best few with all of it.
+    """
+    head = ref[:24000]
+    head_energy = sum(map(operator.mul, head, head))
+    lags = range(max(lo, 0), hi)
+    near = max(lags, key=lambda k: correlation(sig, head, k, head_energy))
+    ref_energy = sum(map(operator.mul, ref, ref))
+    lag = max(range(max(near - 2, 0), near + 3), key=lambda k: correlation(sig, ref, k, ref_energy))
+    return lag, correlation(sig, ref, lag, ref_energy)
+
+
+def case_recorded_handshake(term, res, name, listen_port, assetpath, workdir):
+    """Answer a call; CONNECT and `main` follow handshake/v32bis.wav."""
+    rec_rate, rec_ch, rec = read_wav(os.path.join(assetpath, HANDSHAKE_WAV))
+    if rec_rate != 48000 or rec_ch != 1:
+        raise HarnessError("%s isn't 48000 Hz mono" % HANDSHAKE_WAV)
+    rec_ms = len(rec) * 1000 // rec_rate
+    audio_dir = os.path.join(workdir, "audio")
+    os.mkdir(audio_dir)
+    problems = []
+    rows = []
+    detail = ""
+    term.m.request("audio start " + audio_dir)
+    caller = Caller(listen_port)
+    try:
+        got, rows, _ = term.wait_for(["RING"], 15)
+        if not got:
+            problems.append("no RING")
+        else:
+            term.clear()
+            term.m.type("ATA", enter=False)
+            # The Enter's reply comes 2 ms after the key reaches the guest, which
+            # sends the CR on to the modem at once (about 1 ms at 9600 bps).
+            ata_ms = term.m.request("key down 0x%x" % ENTER)["ms"] - 2
+            term.m.request("key up 0x%x" % ENTER)
+            reply = term.m.request("wait text 30000 CONNECT")
+            if not reply.get("matched"):
+                problems.append("no CONNECT within 30 s of ATA")
+            else:
+                connect_ms = reply["ms"] - ANSWER_WARMUP_MS  # when carrier came up
+                took = connect_ms - ata_ms
+                detail = "CONNECT %d ms (+ %d ms warm-up) after ATA (recording %d ms)" % (
+                    took, ANSWER_WARMUP_MS, rec_ms)
+                if not rec_ms <= took <= rec_ms + AUDIO_BLOCK_MS:
+                    problems.append("CONNECT %d ms (+ %d ms warm-up) after ATA, want %d to %d"
+                                    % (took, ANSWER_WARMUP_MS, rec_ms, rec_ms + AUDIO_BLOCK_MS))
+                time.sleep(1.0)  # let the handshake's end and the silence after it be recorded
+        stop = term.m.request("audio stop")
+        rows = term.m.screen()
+    finally:
+        caller.close()
+    if not problems:
+        main = [seg for seg in stop.get("segments", stop.get("streams", []))
+                if seg.get("name") == "main"]
+        if not main:
+            problems.append("audio stop: no main stream (%s)" % stop)
+        else:
+            seg = main[0]
+            rate, ch, pcm = read_wav(os.path.join(audio_dir, seg.get("file") or "main.wav"))
+            left = pcm[0::ch]
+            start_ms = seg.get("start_ms", stop.get("start_ms"))
+            if rate != rec_rate:
+                problems.append("main is %d Hz, the recording %d Hz" % (rate, rec_rate))
+            else:
+                gain = HANDSHAKE_FACTOR * SPEAKER_ATL2 / 32768.0
+                ref = [int(v * gain) for v in rec]
+                at = int((ata_ms - start_ms) * rate / 1000)
+                lag, corr = best_lag(left, ref, at - 2 * AUDIO_BLOCK_MS * rate // 1000,
+                                     at + 2 * AUDIO_BLOCK_MS * rate // 1000)
+                hs_start = start_ms + lag * 1000.0 / rate
+                hs_end = hs_start + rec_ms
+                peak = max(map(abs, left[lag:lag + len(ref)]))
+                want_peak = max(map(abs, ref))
+                after = left[lag + len(ref) + rate // 100:]
+                detail += ("; main matches %s x %.2f x %.0f: correlation %.3f, from %.0f ms "
+                           "after ATA to %.0f ms after CONNECT, peak %d (want %d); then %s"
+                           % (HANDSHAKE_WAV, HANDSHAKE_FACTOR, SPEAKER_ATL2, corr, hs_start - ata_ms,
+                              hs_end - connect_ms, peak, want_peak,
+                              "silent" if not any(after) else "max %d" % max(map(abs, after))))
+                if corr < 0.9:
+                    problems.append("correlation %.3f, want 0.9 or more" % corr)
+                if abs(hs_start - ata_ms) > AUDIO_BLOCK_MS:
+                    problems.append("handshake starts %.0f ms after ATA" % (hs_start - ata_ms))
+                if abs(hs_end - connect_ms) > 2 * AUDIO_BLOCK_MS:
+                    problems.append("handshake ends %.0f ms from CONNECT" % (hs_end - connect_ms))
+                if abs(peak - want_peak) > 0.01 * SPEAKER_ATL2 + 1:
+                    problems.append("peak %d, want %d" % (peak, want_peak))
+                if any(after):
+                    problems.append("main not silent after the handshake")
+    if problems:
+        detail = "; ".join(problems) + ("; " + detail if detail else "") + "; screen: " + tail(rows)
+    res.report(name, not problems, detail)
+    term.reset()
+
+
+def run_recordings_machine(args, res, log):
+    """Boot a machine with --assetpath and sound_standard 5, and run case s."""
+    workdir = tempfile.mkdtemp(prefix="cm_rec_")
+    vmdir = os.path.join(workdir, "vm")
+    os.mkdir(vmdir)
+    floppy = build_floppy(args.nasm, workdir)
+    listen_port = free_port(20000, LISTEN_PORT_MAX)
+    write_config(vmdir, floppy, [("listen_port", listen_port), ("telnet_mode", 0),
+                                 ("sound_standard", 5)])
+    machine = Machine(args.box, args.rompath, vmdir, log, os.path.abspath(args.assetpath))
+    term = Terminal(machine, log)
+    try:
+        print("-- recordings machine (--assetpath %s, sound_standard 5)" % args.assetpath, flush=True)
+        machine.start()
+        term.boot()
+        term.reset()
+        case_recorded_handshake(term, res, "s", listen_port, args.assetpath, workdir)
+    finally:
+        machine.stop()
+        if args.keep:
+            log("kept %s" % workdir)
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
 def run_machine(args, res, legacy, log):
     """Boot one machine and run its cases. Always stops 86Box."""
     workdir = tempfile.mkdtemp(prefix="cm_dial_")
@@ -861,6 +1054,7 @@ def main():
     which.add_argument("--restricted", action="store_true",
                        help="run only the restricted machine")
     ap.add_argument("--only", help="run only these cases, comma separated (e.g. p,q)")
+    ap.add_argument("--assetpath", help="asset folder with sounds/modem/: adds case s")
     ap.add_argument("--keep", action="store_true", help="keep the temp VM directories")
     ap.add_argument("-v", "--verbose", action="store_true", help="log harness steps")
     args = ap.parse_args()
@@ -878,6 +1072,8 @@ def main():
     try:
         for legacy in machines:
             run_machine(args, res, legacy, log)
+        if args.assetpath and (not args.only or "s" in args.only.split(",")):
+            run_recordings_machine(args, res, log)
     except HarnessError as e:
         print("ERROR: %s" % e, flush=True)
         return 2
