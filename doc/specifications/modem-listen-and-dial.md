@@ -95,15 +95,16 @@ address the far end listens on instead.
 ## Tests
 
 `modem_dial_allow_tests` checks the parser and the list, and
-`modem_dial_number_tests` which numbers are telephone numbers and what the
-second lookup takes out of them (see `tests/README.md`).
-`tests/device/modem/char_modem_dial_smoke.py` boots a headless machine whose floppy is a small serial terminal, types `AT`
-commands through the automation socket, and checks against the real
-modem: an allowed target typed and through the phonebook, also as
-`555-0142` and `(555) 0142`; refused targets (another port, the modem's
-own port, a host name, `0.0.0.0`, the virtual ISP, a phonebook number for
-another port, with and without a dash, a dashed number with no entry, an
-outside address);
-`listen_addr = 127.0.0.1`; and the old behaviour without the keys. The
+`modem_dial_number_tests` which numbers are telephone numbers and what
+the second lookup takes out of them (see `tests/README.md`).
+`tests/device/modem/char_modem_dial_smoke.py` boots a headless machine
+whose floppy is a small serial terminal, types `AT` commands through the
+automation socket, and checks against the real modem: an allowed target
+typed and through the phonebook, also as `555-0142` and `(555) 0142`;
+refused targets (another port, the modem's own port, a host name,
+`0.0.0.0`, the virtual ISP, a phonebook number for another port, with
+and without a dash, a dashed number with no entry, an outside address);
+`listen_addr = 127.0.0.1`; and, without the keys, the old behaviour
+and `555-0142` through the phonebook. The
 12-digit form, `ATDL`, `;` and the values that refuse everything are
 covered by the unit tests' parser cases or not at all end to end.
