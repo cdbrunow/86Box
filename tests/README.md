@@ -76,7 +76,14 @@ included, keeps at most 32 entries, and still refuses everything when no
 entry parses. See
 [the modem's listen and dial keys](../doc/specifications/modem-listen-and-dial.md).
 
-`device/modem/char_modem_dial_smoke.py` checks the same keys through the
+Build `modem_dial_number_tests` the same way and run
+`ctest --test-dir build -R '^ModemDialNumber\.' --output-on-failure`.
+They check which dial strings count as telephone numbers and that the
+phonebook lookup drops `-`, `(`, `)`, spaces and the `T`, `P`, `W`
+modifiers, while host names and addresses are left alone.
+
+`device/modem/char_modem_dial_smoke.py` checks the same keys, and dialling
+`555-0142` and `(555) 0142` through the phonebook, through the
 real modem in a headless build: it boots `vli486sv2g` from a floppy whose
 boot sector is a serial terminal, types `AT` commands through the
 automation socket and reads the results from the screen. It needs `nasm`

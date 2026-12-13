@@ -83,6 +83,7 @@
 #include <86box/modem/modem_pnp.h>
 #include <86box/modem/modem_flow.h>
 #include <86box/modem/modem_dial_allow.h>
+#include <86box/modem/modem_dial_number.h>
 #include <86box/modem/modem_debug.h>
 
 /* Keep the COM-device entry points distinct from the network modem. */
@@ -3567,33 +3568,17 @@ modem_do_command(modem_t *modem, int repeat)
                     char dial_sound_number[NUMBER_BUFFER_SIZE];
                     snprintf(dial_sound_number, sizeof(dial_sound_number), "%s", foundstr);
                     mappedaddr = modem_get_address_from_phonebook(modem, foundstr);
-                    {
+                    if (!mappedaddr && modem_dial_number_is_phone(foundstr)) {
                         /* Dial modifiers in a telephone number are not part of the target. */
-                        bool phone_chars = true;
-                        bool has_digit = false;
-
-                        for (const char *p = foundstr; *p; p++) {
-                            if (!strchr("0123456789 +*#,TtPpWw@!()-", *p)) {
-                                phone_chars = false;
-                                break;
-                            }
-                            if (*p >= '0' && *p <= '9')
-                                has_digit = true;
-                        }
-                        if (!mappedaddr && phone_chars && has_digit) {
-                            char *r = foundstr;
-                            char *w = foundstr;
-
-                            for (; *r; r++) {
-                                if (*r != 'T' && *r != 't' && *r != 'P' && *r != 'p'
-                                    && *r != 'W' && *r != 'w')
-                                    *w++ = *r;
-                            }
-                            *w = '\0';
-                        }
+                        modem_dial_number_remove(foundstr, MODEM_DIAL_NUMBER_MODIFIERS);
+                        /* Nor, as on a Hayes modem, is the punctuation of a written number:
+                           555-0142 and (555) 0142 find the entry 5550142. Only the lookup
+                           drops it; a number not found is dialled as before. */
+                        char phonebook_number[NUMBER_BUFFER_SIZE];
+                        snprintf(phonebook_number, sizeof(phonebook_number), "%s", foundstr);
+                        modem_dial_number_remove(phonebook_number, MODEM_DIAL_NUMBER_PUNCTUATION);
+                        mappedaddr = modem_get_address_from_phonebook(modem, phonebook_number);
                     }
-                    if (!mappedaddr)
-                        mappedaddr = modem_get_address_from_phonebook(modem, foundstr);
                     if (mappedaddr) {
                         snprintf(modem->dial_sound_number, sizeof(modem->dial_sound_number), "%s",
                                  dial_sound_number);

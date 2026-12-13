@@ -34,6 +34,9 @@ if(BUILD_TESTING)
     add_modem_test(modem_dial_allow_tests modem_dial_allow_test.cpp
         ../../../src/device/modem/modem_dial_allow.c
     )
+    add_modem_test(modem_dial_number_tests modem_dial_number_test.cpp
+        ../../../src/device/modem/modem_dial_number.c
+    )
 
     add_executable(modem_eap_tests
         modem_eap_test.cpp

@@ -19,6 +19,34 @@ settings ("Listen only on this IPv4 address (empty: all)", "Dial out
 only to these a.b.c.d:port (empty: any)"). The older `modem` device (`net_modem.c`) doesn't have
 them.
 
+## How `ATD` reads a number
+
+`ATD` dials what follows it (up to a `;`). `T` or `P` straight after the
+`D` picks tone or pulse dialling. Then:
+
+1. The number is looked up in the phonebook (`phonebook_file`) as typed.
+2. If that finds nothing and the number is a telephone number (at least
+   one digit, and only digits, `+*#,@!`, the modifiers `T`, `P`, `W` in
+   either case, `-`, `(`, `)` and spaces), the modifiers are taken out of
+   it, and it is looked up again with `-`, `(`, `)` and spaces taken out
+   too, as a Hayes modem ignored them. So `ATDT555-0142`,
+   `ATDT(555) 0142` and `ATDT555 0142` all find the entry `5550142`.
+3. A number found is dialled as its entry's address.
+4. Otherwise it is dialled with the modifiers taken out but the
+   punctuation kept, so the punctuation changes only which entry is
+   found: a string of 12 or more digits becomes an address
+   (`ATDT1270000000012323` is `127.0.0.1:2323`), and anything else is
+   dialled as `host[:port]`. A number with punctuation and no entry
+   (`555-0143`) is dialled as a host name, never made into an address.
+
+A host name, a dotted quad or a `host:port` holds a character a telephone
+number can't (`.`, `:`, most letters), so step 2 leaves it alone.
+
+The phonebook file has one entry a line: the number, white space, the
+address. An entry's number may hold only `0123456789*=,;#+>`; a line whose
+number holds anything else (`555-0142`) is skipped, so write entries
+without punctuation.
+
 ## `listen_addr`
 
 A dotted-quad IPv4 address: four decimal numbers from 0 to 255, without
@@ -39,9 +67,12 @@ When the list is set, `ATD` connects only when the dialled target is one
 of them:
 
 - The target is what `ATD` would connect to: after the phonebook
-  (`phonebook_file`), and after a number of 12 or more digits is made
-  into an address (`ATDT1270000000012323` is `127.0.0.1:2323`). `ATDL`
-  is checked the same way.
+  (`phonebook_file`, with a number's punctuation ignored as above), and
+  after a number of 12 or more digits is made into an address
+  (`ATDT1270000000012323` is `127.0.0.1:2323`). `ATDL` is checked the
+  same way. A number found in the phonebook is allowed only if its
+  entry's address is on the list; one not found (`555-0143`) is not an
+  address and is refused.
 - It must be a dotted-quad address equal to an entry's, and the same
   port. A host name is never looked up: `ATDTlocalhost:2323` is refused
   even when `127.0.0.1:2323` is listed, and so are other spellings of an
@@ -63,13 +94,16 @@ address the far end listens on instead.
 
 ## Tests
 
-`modem_dial_allow_tests` checks the parser and the list (see
-`tests/README.md`). `tests/device/modem/char_modem_dial_smoke.py` boots a
-headless machine whose floppy is a small serial terminal, types `AT`
+`modem_dial_allow_tests` checks the parser and the list, and
+`modem_dial_number_tests` which numbers are telephone numbers and what the
+second lookup takes out of them (see `tests/README.md`).
+`tests/device/modem/char_modem_dial_smoke.py` boots a headless machine whose floppy is a small serial terminal, types `AT`
 commands through the automation socket, and checks against the real
-modem: an allowed target typed and through the phonebook; refused
-targets (another port, the modem's own port, a host name, `0.0.0.0`, the
-virtual ISP, a phonebook number for another port, an outside address);
+modem: an allowed target typed and through the phonebook, also as
+`555-0142` and `(555) 0142`; refused targets (another port, the modem's
+own port, a host name, `0.0.0.0`, the virtual ISP, a phonebook number for
+another port, with and without a dash, a dashed number with no entry, an
+outside address);
 `listen_addr = 127.0.0.1`; and the old behaviour without the keys. The
 12-digit form, `ATDL`, `;` and the values that refuse everything are
 covered by the unit tests' parser cases or not at all end to end.
