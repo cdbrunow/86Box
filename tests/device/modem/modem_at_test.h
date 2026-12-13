@@ -253,3 +253,94 @@ test_modem_results_and_timers(modem_t *modem)
     modem->reg[MREG_INACTIVITY] = 0;
     return 0;
 }
+
+/* Feed the DTE's bytes to a modem in data mode. */
+static void
+test_modem_escape_send(modem_t *modem, const char *bytes)
+{
+    for (; *bytes; bytes++)
+        modem_data_mode_process_byte(modem, (uint8_t) *bytes);
+    modem->tx_count = 0;
+}
+
+/* Run the escape's guard timer for ms milliseconds. */
+static void
+test_modem_escape_wait(modem_t *modem, int ms)
+{
+    for (int i = 0; i < ms; i++)
+        modem_escape_guard_tick(modem);
+}
+
+/* Whether the modem is still in data mode with nothing to say (want_ok 0)
+   or is back in command mode having said OK (want_ok 1). */
+static int
+test_modem_escape_check(modem_t *modem, int want_ok, const char *name)
+{
+    if (want_ok ? (modem->mode != MODEM_MODE_COMMAND || test_modem_output(modem, "\r\nOK\r\n"))
+                : (modem->mode != MODEM_MODE_DATA || fifo8_num_used(&modem->data_pending))) {
+        fprintf(stderr, "escape case '%s': mode %d, want %s\n", name, modem->mode,
+                want_ok ? "command mode and OK" : "data mode and no output");
+        return 1;
+    }
+    return 0;
+}
+
+/* The +++ escape (S2 '+', S12 50: one second of guard time either side). */
+static int
+test_modem_escape(modem_t *modem)
+{
+    const struct {
+        const char *name;
+        const char *before;   /* sent, then a guard time of silence */
+        const char *escape;   /* sent after that silence */
+        int         after_ms; /* silence after escape */
+        const char *late;     /* sent after after_ms, then silence again */
+        int         want_ok;
+    } cases[] = {
+        { "guard +++ guard", "x", "+++", 1001, NULL, 1 },
+        { "guard +++ then 1000 ms", "x", "+++", 1000, NULL, 0 },
+        { "a byte inside the second guard", "x", "+++", 500, "a", 0 },
+        { "four escape characters", "x", "++++", 1001, NULL, 0 },
+        { "+++ inside data", "x", "a+++", 1001, NULL, 0 },
+        { "after a lone + and a guard", "+", "+++", 1001, NULL, 1 },
+        { "after ++ and a guard", "++", "+++", 1001, NULL, 1 },
+        { "+ and ++ a guard apart", "+", "++", 1001, NULL, 0 },
+    };
+
+    fifo8_reset(&modem->data_pending);
+    modem->reg[MREG_ESCAPE_CHAR] = '+';
+    modem->reg[MREG_GUARD_TIME] = 50;
+    modem->reg[MREG_CR_CHAR] = '\r';
+    modem->reg[MREG_LF_CHAR] = '\n';
+    modem->doresponse = 0;
+    modem->numericresponse = false;
+    modem->result_mode = MODEM_DEFAULT_X;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        modem->connected = true;
+        modem->tcpIpMode = true;
+        modem->mode = MODEM_MODE_DATA;
+        test_modem_escape_send(modem, cases[i].before);
+        test_modem_escape_wait(modem, 1001);
+        test_modem_escape_send(modem, cases[i].escape);
+        test_modem_escape_wait(modem, cases[i].after_ms);
+        if (cases[i].late) {
+            test_modem_escape_send(modem, cases[i].late);
+            test_modem_escape_wait(modem, 1001);
+        }
+        if (test_modem_escape_check(modem, cases[i].want_ok, cases[i].name))
+            return 1;
+    }
+
+    /* A long silence doesn't overflow the count: the escape still works. */
+    modem->mode = MODEM_MODE_DATA;
+    test_modem_escape_send(modem, "x");
+    test_modem_escape_wait(modem, 100000);
+    test_modem_escape_send(modem, "+++");
+    test_modem_escape_wait(modem, 1001);
+    if (test_modem_escape_check(modem, 1, "after a long silence"))
+        return 1;
+
+    modem->connected = false;
+    modem->tcpIpMode = false;
+    return 0;
+}

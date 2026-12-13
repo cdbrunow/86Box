@@ -24,6 +24,13 @@ Restricted machine: COM1's modem has
     g  ATDT0.0.0.0                  NO CARRIER (no virtual ISP)
     h  ATDT0.0.0.0:<gateway>        NO CARRIER
     i  ATDT10.255.255.1:23          NO CARRIER within 20 s
+    l  a caller connects to listen_port, the guest answers (ATA):
+       CONNECT; after 1.5 s of quiet `+++` and 1.5 s more gives OK
+       (S12 50: 1 s guard time), then ATH0 gives NO CARRIER and the
+       caller's connection closes
+    m  the same escape and ATH0 in a call the guest dialled (gateway)
+    n  as l, but a lone `+` and 1.5 s of quiet come first: the short
+       sequence is abandoned and the `+++` after it still gives OK
     j  listen socket bound to 127.0.0.1 only (/proc/net/tcp shows
        0100007F, not 00000000), and a connect to the host's
        non-loopback IPv4 address on listen_port is refused
@@ -40,9 +47,11 @@ How to run
 
 The 86Box build needs automation (-D AUTOMATION=ON); `nasm` must be on PATH
 (or given with --nasm). By default both machines run, one after the other;
---restricted or --legacy runs one. Prints one PASS/FAIL line per case and
-exits 0 when all pass, 1 when any fails, 2 when the harness itself can't run
-(the machine doesn't boot, 86Box won't start). A run takes a few minutes:
+--restricted or --legacy runs one, and --only a comma-separated list of
+cases (k-a, k-c and k-j always run on the legacy machine). Prints one
+PASS/FAIL line per case and exits 0 when all pass, 1 when any fails, 2
+when the harness itself can't run (the machine doesn't boot, 86Box won't
+start). A run takes a few minutes:
 every call waits for the modem's simulated dialling, ring and handshake.
 
 86Box facts used (doc/specifications/automation.md): `--headless` needs
@@ -122,6 +131,7 @@ class Listener:
         self.name = name
         self.greeting = greeting
         self.count = 0
+        self.closed = 0
         self._lock = threading.Lock()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -153,10 +163,17 @@ class Listener:
             pass
         finally:
             conn.close()
+            with self._lock:
+                self.closed += 1
 
     def connections(self):
         with self._lock:
             return self.count
+
+    def closed_count(self):
+        """How many connections have ended (the peer closed them)."""
+        with self._lock:
+            return self.closed
 
     def close(self):
         self._stop = True
@@ -167,6 +184,59 @@ class Listener:
                     conn.close()
                 except OSError:
                     pass
+
+
+class Caller:
+    """A TCP client calling the modem's listen_port, as the gateway would.
+
+    It records what it receives and whether the modem closed the connection.
+    """
+
+    def __init__(self, port):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.received = b""
+        self.closed = False
+        self._lock = threading.Lock()
+        threading.Thread(target=self._read_loop, daemon=True).start()
+
+    def _read_loop(self):
+        self.sock.settimeout(None)
+        try:
+            while True:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                with self._lock:
+                    self.received += chunk
+        except OSError:
+            pass
+        with self._lock:
+            self.closed = True
+
+    def send(self, data):
+        self.sock.sendall(data)
+
+    def data(self):
+        with self._lock:
+            return self.received
+
+    def is_closed(self):
+        with self._lock:
+            return self.closed
+
+    def wait_closed(self, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.is_closed():
+                return True
+            time.sleep(0.1)
+        return self.is_closed()
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -560,6 +630,91 @@ def case_hangup(term, res, name, gateway, number):
     term.reset()
 
 
+GUARD = 1.5  # seconds of quiet either side of +++ (S12 50 is 1 s)
+
+
+def escape_and_hang_up(term, problems, closed, stray=None):
+    """In a call: guard, +++, guard, expect OK; then ATH0 ends the call.
+
+    With stray, it is sent after a first guard and followed by another, as a
+    sequence left short. ATH0 in a call answers NO CARRIER (not OK). closed()
+    says whether the far end saw the connection close.
+    """
+    time.sleep(GUARD)
+    term.clear()
+    if stray:
+        term.m.type(stray, enter=False)
+        time.sleep(GUARD)
+    term.m.type("+++", enter=False)
+    time.sleep(GUARD)
+    if not term.wait_ok(5):
+        problems.append("no OK after +++ (dcd %s)" % term.m.dcd())
+        return
+    term.command("ATH0")
+    got, _, _ = term.wait_for(["NO CARRIER", "OK"], 10)
+    if got != "NO CARRIER":
+        problems.append("ATH0 -> %s, want NO CARRIER" % (got or "nothing"))
+    deadline = time.monotonic() + 5
+    while not closed() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if not closed():
+        problems.append("far end's connection still open after ATH0")
+    if term.m.dcd():
+        problems.append("DCD still up after ATH0")
+
+
+def case_escape_answered(term, res, name, listen_port, stray=None):
+    """A caller connects to listen_port; the guest answers, escapes and hangs up."""
+    caller = Caller(listen_port)
+    problems = []
+    rows = []
+    try:
+        got, rows, _ = term.wait_for(["RING"], 15)
+        if not got:
+            problems.append("no RING")
+        else:
+            term.command("ATA")
+            got, rows, secs = term.wait_for(["CONNECT", "NO CARRIER", "ERROR"], CONNECT_TIMEOUT)
+            if got != "CONNECT":
+                problems.append("ATA -> %s" % (got or "nothing"))
+            else:
+                caller.send(b"HELLO-CALLER\r\n")
+                seen, rows, _ = term.wait_for(["HELLO-CALLER"], 10)
+                if not seen:
+                    problems.append("caller's bytes never shown")
+                escape_and_hang_up(term, problems, caller.is_closed, stray)
+                if b"+++" not in caller.data():
+                    problems.append("caller never got +++ (got %r)" % caller.data()[-40:])
+        rows = term.m.screen()
+    finally:
+        caller.close()
+    detail = "RING, ATA -> CONNECT, %sguard +++ guard -> OK, ATH0 -> NO CARRIER, caller closed" % (
+        "guard %s " % stray if stray else "")
+    if problems:
+        detail = "; ".join(problems) + "; screen: " + tail(rows)
+    res.report(name, not problems, detail)
+    term.reset()
+
+
+def case_escape_dialled(term, res, name, gateway, number):
+    """The guest dials the gateway, escapes and hangs up."""
+    before = gateway.closed_count()
+    problems = []
+    term.command("ATDT" + number)
+    got, rows, secs = term.wait_for(["CONNECT", "NO CARRIER", "BUSY", "ERROR"], CONNECT_TIMEOUT)
+    if got != "CONNECT":
+        problems.append("ATDT -> %s" % (got or "nothing"))
+    else:
+        term.wait_for(["HELLO-GATEWAY"], 10)
+        escape_and_hang_up(term, problems, lambda: gateway.closed_count() > before)
+        rows = term.m.screen()
+    detail = "ATDT%s -> CONNECT, guard +++ guard -> OK, ATH0 -> NO CARRIER, gateway closed" % number
+    if problems:
+        detail = "ATDT%s: " % number + "; ".join(problems) + "; screen: " + tail(rows)
+    res.report(name, not problems, detail)
+    term.reset()
+
+
 def case_bind(res, name, listen_port, want_loopback_only):
     """Check where the modem's listen socket is bound, from /proc/net/tcp."""
     addrs = tcp_listen_addrs(listen_port)
@@ -614,6 +769,10 @@ def run_machine(args, res, legacy, log):
 
     machine = Machine(args.box, args.rompath, vmdir, log)
     term = Terminal(machine, log)
+
+    def want(name):
+        return not args.only or name in args.only.split(",")
+
     gw = "127.0.0.1:%d" % gateway.port
     try:
         machine.start()
@@ -629,22 +788,38 @@ def run_machine(args, res, legacy, log):
             case_bind(res, "k-j", listen_port, want_loopback_only=False)
         else:
             print("-- restricted machine (listen_addr 127.0.0.1, dial_allow %s)" % gw, flush=True)
-            case_hangup(term, res, "a", gateway, gw)
-            case_dial(term, res, "b", "5550142", "CONNECT", CONNECT_TIMEOUT,
-                      {gateway: 1, other: 0}, "HELLO-GATEWAY")
-            case_dial(term, res, "c", "127.0.0.1:%d" % other.port, "NO CARRIER",
-                      REFUSE_TIMEOUT, both)
-            case_dial(term, res, "d", "5550199", "NO CARRIER", REFUSE_TIMEOUT, both)
-            case_dial(term, res, "e", "127.0.0.1:%d" % listen_port, "NO CARRIER",
-                      REFUSE_TIMEOUT, both)
-            case_dial(term, res, "f", "localhost:%d" % gateway.port, "NO CARRIER",
-                      REFUSE_TIMEOUT, both)
-            case_dial(term, res, "g", "0.0.0.0", "NO CARRIER", REFUSE_TIMEOUT, both)
-            case_dial(term, res, "h", "0.0.0.0:%d" % gateway.port, "NO CARRIER",
-                      REFUSE_TIMEOUT, both)
-            case_dial(term, res, "i", "10.255.255.1:23", "NO CARRIER", QUICK_TIMEOUT, both)
+            if want("a"):
+                case_hangup(term, res, "a", gateway, gw)
+            if want("b"):
+                case_dial(term, res, "b", "5550142", "CONNECT", CONNECT_TIMEOUT,
+                          {gateway: 1, other: 0}, "HELLO-GATEWAY")
+            if want("c"):
+                case_dial(term, res, "c", "127.0.0.1:%d" % other.port, "NO CARRIER",
+                          REFUSE_TIMEOUT, both)
+            if want("d"):
+                case_dial(term, res, "d", "5550199", "NO CARRIER", REFUSE_TIMEOUT, both)
+            if want("e"):
+                case_dial(term, res, "e", "127.0.0.1:%d" % listen_port, "NO CARRIER",
+                          REFUSE_TIMEOUT, both)
+            if want("f"):
+                case_dial(term, res, "f", "localhost:%d" % gateway.port, "NO CARRIER",
+                          REFUSE_TIMEOUT, both)
+            if want("g"):
+                case_dial(term, res, "g", "0.0.0.0", "NO CARRIER", REFUSE_TIMEOUT, both)
+            if want("h"):
+                case_dial(term, res, "h", "0.0.0.0:%d" % gateway.port, "NO CARRIER",
+                          REFUSE_TIMEOUT, both)
+            if want("i"):
+                case_dial(term, res, "i", "10.255.255.1:23", "NO CARRIER", QUICK_TIMEOUT, both)
+            if want("l"):
+                case_escape_answered(term, res, "l", listen_port)
+            if want("m"):
+                case_escape_dialled(term, res, "m", gateway, gw)
+            if want("n"):
+                case_escape_answered(term, res, "n", listen_port, stray="+")
             # Last: on a build that listens everywhere the probe makes the modem ring.
-            case_bind(res, "j", listen_port, want_loopback_only=True)
+            if want("j"):
+                case_bind(res, "j", listen_port, want_loopback_only=True)
     finally:
         machine.stop()
         gateway.close()
@@ -666,6 +841,7 @@ def main():
                        help="run only the legacy machine (neither key set)")
     which.add_argument("--restricted", action="store_true",
                        help="run only the restricted machine")
+    ap.add_argument("--only", help="run only these cases, comma separated (e.g. l,m)")
     ap.add_argument("--keep", action="store_true", help="keep the temp VM directories")
     ap.add_argument("-v", "--verbose", action="store_true", help="log harness steps")
     args = ap.parse_args()

@@ -82,6 +82,9 @@ boot sector is a serial terminal, types `AT` commands through the
 automation socket and reads the results from the screen. It needs `nasm`
 and the ROM set:
 `python3 tests/device/modem/char_modem_dial_smoke.py --86box build/src/86Box --rompath <roms>`.
+Its cases `l` to `n` check the `+++` escape through the real modem in an
+answered and a dialled call, and after a lone `+`; `char_modem_tests` and
+`net_modem_tests` check the escape's guard time on its own.
 
 # Realtek RTL8139C+ receive flow control
 
