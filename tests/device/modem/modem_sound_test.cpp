@@ -25,11 +25,24 @@ int sound_sample_rate = 8000;
 static void (*sound_callback)(int32_t *, uint16_t, void *);
 static void *sound_callback_priv;
 
-void
-sound_add_handler(void (*get_buffer)(int32_t *, uint16_t, void *), void *priv)
+void *
+sound_source_add_stream(uint8_t, void (*get_buffer)(int32_t *, uint16_t, void *), void *priv)
 {
     sound_callback = get_buffer;
     sound_callback_priv = priv;
+    return priv;
+}
+
+void
+sound_source_remove(void *)
+{
+}
+
+/* No recordings: every sound is made in code. */
+int16_t *
+sound_load_wav(const char *, int *)
+{
+    return nullptr;
 }
 }
 
@@ -125,5 +138,18 @@ TEST(ModemSound, RingbackCountMatchesRegionalCadenceAndAnswerTiming)
     const uint32_t default_wait = MODEM_SOUND_RING_COUNT == 0 ? 0
         : 2600 + (MODEM_SOUND_RING_COUNT - 1) * 6000;
     EXPECT_EQ(modem_sound_ring_ms(nullptr), default_wait);
+    modem_sound_close(sound);
+}
+
+TEST(ModemSound, WithoutRecordingsTheHandshakeIsThePlan)
+{
+    modem_sound_t *sound = modem_sound_init();
+    ASSERT_NE(sound, nullptr);
+    const uint32_t plan[] = { 4200, 6175, 6675, 9000, 10500, 15060, 16760, 17760, 16660, 12760 };
+    for (int standard = MODEM_SOUND_STD_V21; standard < MODEM_SOUND_STD_COUNT; standard++) {
+        SCOPED_TRACE(standard);
+        modem_sound_set_handshake(sound, MODEM_SOUND_HANDSHAKE_FULL, standard);
+        EXPECT_EQ(modem_sound_handshake_for(sound, 14400), plan[standard - 1]);
+    }
     modem_sound_close(sound);
 }

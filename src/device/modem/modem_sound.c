@@ -24,6 +24,7 @@
 
 #include <86box/86box.h>
 #include <86box/sound.h>
+#include <86box/sound_util.h>
 #include <86box/modem/modem_sound.h>
 
 #ifndef M_PI
@@ -44,6 +45,10 @@
 #endif
 
 #define HS_MAX_SEGS 40
+
+/* Recordings are read at this rate and not resampled (sound_load_wav). */
+#define MODEM_REC_RATE 48000
+#define MODEM_REC_DIR "assets/sounds/modem/"
 
 enum {
     RING_PATTERN_NORTH_AMERICA,
@@ -137,6 +142,60 @@ typedef struct {
     int bit;
 } hs_state_t;
 
+/* ---- Recordings ----------------------------------------------------------------------
+ * WAVs in the asset paths that play in place of the sounds made in code, for a modem whose
+ * region is North America. Each is read once, by the first modem_sound_init, and kept for
+ * the process's life. One that doesn't load leaves its sound made in code. */
+enum {
+    REC_DIAL,
+    REC_RINGBACK,
+    REC_BUSY,
+    REC_RING,
+    REC_DTMF,                /* 16 digits, in the order of modem_rec_dtmf_keys */
+    REC_HS = REC_DTMF + 16,  /* 7 handshakes, V.21 to V.90 */
+    REC_COUNT = REC_HS + 7
+};
+
+static const char modem_rec_dtmf_keys[] = "0123456789ABCD*#";
+
+static const char *const modem_rec_names[REC_COUNT] = {
+    [REC_DIAL] = "dial.wav",
+    [REC_RINGBACK] = "ringback.wav",
+    [REC_BUSY] = "busy.wav",
+    [REC_RING] = "ring.wav",
+    [REC_DTMF + 0] = "dtmf/0.wav",
+    [REC_DTMF + 1] = "dtmf/1.wav",
+    [REC_DTMF + 2] = "dtmf/2.wav",
+    [REC_DTMF + 3] = "dtmf/3.wav",
+    [REC_DTMF + 4] = "dtmf/4.wav",
+    [REC_DTMF + 5] = "dtmf/5.wav",
+    [REC_DTMF + 6] = "dtmf/6.wav",
+    [REC_DTMF + 7] = "dtmf/7.wav",
+    [REC_DTMF + 8] = "dtmf/8.wav",
+    [REC_DTMF + 9] = "dtmf/9.wav",
+    [REC_DTMF + 10] = "dtmf/a.wav",
+    [REC_DTMF + 11] = "dtmf/b.wav",
+    [REC_DTMF + 12] = "dtmf/c.wav",
+    [REC_DTMF + 13] = "dtmf/d.wav",
+    [REC_DTMF + 14] = "dtmf/star.wav",
+    [REC_DTMF + 15] = "dtmf/pound.wav",
+    [REC_HS + 0] = "handshake/v21.wav",
+    [REC_HS + 1] = "handshake/v22.wav",
+    [REC_HS + 2] = "handshake/v22bis.wav",
+    [REC_HS + 3] = "handshake/v32.wav",
+    [REC_HS + 4] = "handshake/v32bis.wav",
+    [REC_HS + 5] = "handshake/v34.wav",
+    [REC_HS + 6] = "handshake/v90.wav"
+};
+
+typedef struct {
+    int16_t *data; /* stereo pairs, as sound_load_wav returns them; the left one is played */
+    uint32_t frames;
+} modem_rec_t;
+
+static modem_rec_t modem_recs[REC_COUNT];
+static int         modem_recs_loaded;
+
 enum { PH_IDLE, PH_DIAL, PH_RING, PH_HANDSHAKE, PH_ONLINE, PH_BUSY, PH_RINGING };
 enum { STEP_TONE, STEP_DTMF, STEP_PULSE, STEP_SILENCE, STEP_MAKE };
 
@@ -169,6 +228,7 @@ struct modem_sound_t {
     int hs_off;
     int hs_connected; /* CONNECT arrived during the full handshake, which plays out regardless */
     hs_plan_t hs_plan;
+    const modem_rec_t *hs_rec; /* the full handshake's recording, NULL for the plan */
     hs_state_t hs_state[HS_MAX_SEGS];
     dial_step_t steps[MAX_STEPS];
     double phase1;
@@ -204,6 +264,73 @@ modem_sound_profile(modem_sound_t *sound)
     if (region < 0 || region >= MODEM_SOUND_REGION_COUNT)
         region = MODEM_SOUND_REGION_NORTH_AMERICA;
     return &modem_tone_profiles[region];
+}
+
+static void
+modem_sound_load_recordings(void)
+{
+    if (modem_recs_loaded)
+        return;
+    modem_recs_loaded = 1;
+    for (int i = 0; i < REC_COUNT; i++) {
+        char name[128];
+        int  frames = 0;
+        snprintf(name, sizeof(name), "%s%s", MODEM_REC_DIR, modem_rec_names[i]);
+        int16_t *data = sound_load_wav(name, &frames);
+        if (data && frames > 0) {
+            modem_recs[i].data   = data;
+            modem_recs[i].frames = (uint32_t) frames;
+        } else
+            free(data);
+    }
+}
+
+/* The recording that plays in place of a sound, or NULL to make the sound in code. The
+   region is read here, when the sound plays: it is set after modem_sound_init. */
+static const modem_rec_t *
+modem_rec(const modem_sound_t *sound, int id)
+{
+    if (atomic_load(&sound->region) != MODEM_SOUND_REGION_NORTH_AMERICA
+        || id < 0 || id >= REC_COUNT || !modem_recs[id].data)
+        return NULL;
+    return &modem_recs[id];
+}
+
+static int
+modem_rec_dtmf(int digit)
+{
+    const char *key = digit ? strchr(modem_rec_dtmf_keys, digit) : NULL;
+    return key ? REC_DTMF + (int) (key - modem_rec_dtmf_keys) : -1;
+}
+
+static int
+modem_rec_handshake(int standard)
+{
+    if (standard >= MODEM_SOUND_STD_V21 && standard <= MODEM_SOUND_STD_V34)
+        return REC_HS + standard - MODEM_SOUND_STD_V21;
+    if (standard > MODEM_SOUND_STD_V34 && standard < MODEM_SOUND_STD_COUNT)
+        return REC_HS + 6;
+    return -1;
+}
+
+/* A recording's length in ms, rounded down. */
+static uint32_t
+modem_rec_ms(const modem_rec_t *rec)
+{
+    return (uint32_t) (((uint64_t) rec->frames * 1000u) / MODEM_REC_RATE);
+}
+
+/* The recording's value (-1 to 1) n output samples after it started; past its end, silence,
+   or with loop, from its start again. */
+static double
+modem_rec_at(const modem_sound_t *sound, const modem_rec_t *rec, uint32_t n, int loop)
+{
+    uint64_t frame = ((uint64_t) n * MODEM_REC_RATE) / (uint64_t) sound->rate;
+    if (loop)
+        frame %= rec->frames;
+    else if (frame >= rec->frames)
+        return 0.0;
+    return rec->data[frame * 2] / 32768.0;
 }
 
 static double
@@ -554,8 +681,12 @@ modem_sound_handshake_for(modem_sound_t *sound, uint32_t baud)
         return 0;
     if (!sound || !atomic_load(&sound->full))
         return HANDSHAKE_MS;
+    const int standard = hs_resolve_standard(atomic_load(&sound->standard), baud);
+    const modem_rec_t *rec = modem_rec(sound, modem_rec_handshake(standard));
+    if (rec)
+        return modem_rec_ms(rec);
     hs_plan_t plan;
-    hs_plan_build(&plan, hs_resolve_standard(atomic_load(&sound->standard), baud));
+    hs_plan_build(&plan, standard);
     return plan.total;
 }
 
@@ -630,9 +761,18 @@ modem_sound_start_handshake(modem_sound_t *sound, int arg)
     sound->hs_off = atomic_load(&sound->off);
     sound->hs_connected = 0;
     sound->hs_answerer = !!(arg & MODEM_SOUND_ANSWER_ANSWERER);
+    sound->hs_rec = NULL;
     if (sound->hs_full) {
         const uint32_t baud = (uint32_t) (arg >> 8) * 100u;
-        hs_plan_build(&sound->hs_plan, hs_resolve_standard(atomic_load(&sound->standard), baud));
+        const int standard = hs_resolve_standard(atomic_load(&sound->standard), baud);
+        sound->hs_rec = modem_rec(sound, modem_rec_handshake(standard));
+        if (sound->hs_rec) {
+            /* Carrier detect is the recording's end, so ATM1 and ATM3 play all of it. */
+            sound->hs_plan.count = 0;
+            sound->hs_plan.total = sound->hs_plan.cd = modem_rec_ms(sound->hs_rec);
+            return;
+        }
+        hs_plan_build(&sound->hs_plan, standard);
         memset(sound->hs_state, 0, sizeof(sound->hs_state));
         for (int i = 0; i < HS_MAX_SEGS; i++)
             sound->hs_state[i].rng = 0x9e3779b9u * (uint32_t) (i + 1) + 12345u;
@@ -922,11 +1062,16 @@ modem_sound_sample(modem_sound_t *sound, int mode)
             const uint32_t elapsed = sound->sample - sound->step_start;
             if (mode == 1 || mode == 2) {
                 sound->audible_now = 1;
+                const modem_rec_t *rec;
                 switch (step->kind) {
                     case STEP_TONE:
-                        value = modem_dial_tone(sound);
+                        rec = modem_rec(sound, REC_DIAL);
+                        value = rec ? modem_rec_at(sound, rec, elapsed, 1) : modem_dial_tone(sound);
                         break;
-                    case STEP_DTMF: value = modem_dtmf(sound, step->digit); break;
+                    case STEP_DTMF:
+                        rec = modem_rec(sound, modem_rec_dtmf(step->digit));
+                        value = rec ? modem_rec_at(sound, rec, elapsed, 0) : modem_dtmf(sound, step->digit);
+                        break;
                     case STEP_PULSE:
                     case STEP_MAKE: {
                         /* Relay break and make each produce a short, decaying click. */
@@ -959,7 +1104,8 @@ modem_sound_sample(modem_sound_t *sound, int mode)
         /* Ringback happens while dialling, so ATM3 keeps it silent. */
         if (mode == 1 || mode == 2) {
             sound->audible_now = 1;
-            value = 0.6 * modem_ringback(sound);
+            const modem_rec_t *rec = modem_rec(sound, REC_RINGBACK);
+            value = 0.6 * (rec ? modem_rec_at(sound, rec, sound->sample, 1) : modem_ringback(sound));
         }
     } else if (sound->phase == PH_BUSY) {
         const uint32_t ms = (uint32_t) (((uint64_t) sound->sample * 1000u) / sound->rate);
@@ -967,12 +1113,19 @@ modem_sound_sample(modem_sound_t *sound, int mode)
             sound->phase = PH_IDLE;
         else if (mode == 1 || mode == 2) {
             sound->audible_now = 1;
-            value = 0.6 * modem_busy_tone(sound);
+            const modem_rec_t *rec = modem_rec(sound, REC_BUSY);
+            value = 0.6 * (rec ? modem_rec_at(sound, rec, sound->sample, 1) : modem_busy_tone(sound));
         }
     } else if (sound->phase == PH_RINGING) {
         if (mode != 0) {
             sound->audible_now = 1;
-            value = 0.6 * modem_ringing_tone(sound);
+            const modem_rec_t *rec = modem_rec(sound, REC_RING);
+            if (rec) {
+                /* From the first ring, and again at the start of every ring cycle. */
+                const uint32_t cycle = modem_ms_samples(sound, modem_sound_profile(sound)->ring_cycle_ms);
+                value = 0.6 * modem_rec_at(sound, rec, sound->sample % cycle, 0);
+            } else
+                value = 0.6 * modem_ringing_tone(sound);
         }
     } else if (sound->phase == PH_HANDSHAKE) {
         const uint32_t ms = (uint32_t) (((uint64_t) sound->sample * 1000u) / sound->rate);
@@ -984,7 +1137,9 @@ modem_sound_sample(modem_sound_t *sound, int mode)
                 }
             } else if ((sound->hs_connected && mode != 0) || hs_audible(sound, mode, ms)) {
                 sound->audible_now = 1;
-                value = modem_line_fizz(sound, hs_sample(sound, ms), 0.04);
+                /* A recording has its own line noise, so no fizz is added to it. */
+                value = sound->hs_rec ? 0.75 * modem_rec_at(sound, sound->hs_rec, sound->sample, 0)
+                                      : modem_line_fizz(sound, hs_sample(sound, ms), 0.04);
             }
         } else if (!sound->hs_off && (mode == 1 || mode == 2 || mode == 3)) {
             sound->audible_now = 1;
@@ -1030,6 +1185,7 @@ modem_sound_get_buffer(int32_t *buffer, uint16_t length, void *priv)
 modem_sound_t *
 modem_sound_init(void)
 {
+    modem_sound_load_recordings();
     for (int i = 0; i < MODEM_SOUND_SLOTS; i++) {
         if (!modem_speakers[i]) {
             modem_speakers[i] = (modem_sound_t *) calloc(1, sizeof(modem_sound_t));
