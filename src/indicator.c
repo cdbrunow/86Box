@@ -131,6 +131,21 @@ indicator_init(void)
         slot_init(&net_slots[i], !network_is_connected(i), false);
 }
 
+/* Automation's latch only collects access; it is cleared when taken. */
+void
+indicator_latch_automation(indicator_kind_t kind, int index, uint32_t flags)
+{
+    atomic_uint   *a   = slot_ex(kind, index, 1);
+    const uint32_t acc = flags & IND_ACCESS;
+
+    if (!a || !acc)
+        return;
+
+    /* Access is reported often; skip the write when nothing changes. */
+    if ((atomic_load_explicit(a, memory_order_relaxed) & acc) != acc)
+        atomic_fetch_or(a, acc);
+}
+
 void
 indicator_set(indicator_kind_t kind, int index, uint32_t flags, int on)
 {
@@ -139,13 +154,8 @@ indicator_set(indicator_kind_t kind, int index, uint32_t flags, int on)
     if (!s)
         return;
 
-    /* Automation's latch only collects access; it is cleared when taken. */
-    if (on && (flags & IND_ACCESS)) {
-        atomic_uint   *a   = slot_ex(kind, index, 1);
-        const uint32_t acc = flags & IND_ACCESS;
-        if ((atomic_load_explicit(a, memory_order_relaxed) & acc) != acc)
-            atomic_fetch_or(a, acc);
-    }
+    if (on)
+        indicator_latch_automation(kind, index, flags);
 
     /* Access is reported on every I/O; skip the write when nothing changes. */
     const uint32_t want = on ? flags : 0;

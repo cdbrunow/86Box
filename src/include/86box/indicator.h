@@ -115,8 +115,9 @@ extern uint32_t indicator_take(indicator_kind_t kind, int index, uint32_t flags)
 /**
  * @brief Like indicator_take(), on automation's own latch of the access flags.
  *
- * Any thread. Every IND_READ or IND_WRITE set with indicator_set() is also
- * collected in a second latch per indicator, which only this clears, so an
+ * Any thread. Every IND_READ or IND_WRITE set with indicator_set(), and those
+ * set with indicator_latch_automation(), are collected in a second latch per
+ * indicator, which only this clears, so an
  * automation client polling for activity and the UI's status bar don't
  * clear each other's flags. Doesn't notify.
  *
@@ -127,6 +128,19 @@ extern uint32_t indicator_take(indicator_kind_t kind, int index, uint32_t flags)
  *         is out of range.
  */
 extern uint32_t indicator_take_automation(indicator_kind_t kind, int index, uint32_t flags);
+
+/**
+ * @brief Sets access flags in automation's latch only.
+ *
+ * Any thread. For access that the status bar shows at its own pace, such as
+ * a network card's blinking light: the UI's state isn't touched. Doesn't
+ * notify.
+ *
+ * @param kind   What the indicator belongs to.
+ * @param index  Which one of that kind; out of range is ignored.
+ * @param flags  The access flags to set, IND_READ and/or IND_WRITE.
+ */
+extern void indicator_latch_automation(indicator_kind_t kind, int index, uint32_t flags);
 
 #ifdef __cplusplus
 }

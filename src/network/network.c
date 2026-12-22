@@ -63,6 +63,7 @@
 #include <86box/plat.h>
 #include <86box/thread.h>
 #include <86box/ui.h>
+#include <86box/indicator.h>
 #include <86box/timer.h>
 #include <86box/network.h>
 #include <86box/net_ne2000.h>
@@ -535,6 +536,14 @@ network_rx_queue(void *priv)
         timer_period = 200;
 
     timer_on_auto(&card->timer, timer_period);
+
+    /* Automation learns of every frame; the status bar's light, below, only
+       changes when it starts and when it has been lit for long enough. */
+    if (!card->internal_modem) {
+        const uint32_t moved = (rx_bytes ? IND_READ : 0) | (tx_bytes ? IND_WRITE : 0);
+        if (moved)
+            indicator_latch_automation(IND_NETWORK, card->card_num, moved);
+    }
 
     bool activity = rx_bytes || tx_bytes;
     bool led_on   = card->led_timer & 0x80000000;
