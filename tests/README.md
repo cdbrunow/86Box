@@ -65,6 +65,21 @@ wraparound, overflow counters, failed-swap ownership, burst retention,
 partial deferred merges, FIFO ordering, backend wakeups and unchanged
 16-frame batches and link pacing. They do not measure guest SMB throughput.
 
+# Network activity latch
+
+Build `net_latch_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^net_latch$' --output-on-failure`.
+The test runs the network timer's tick on a fake card and checks that
+automation's latch is set by every tick that received or sent a frame,
+also while the status bar's light is already lit, and that the light itself
+blinks as before.
+
+`network/net_latch_smoke.py` checks the same through `panel` in two headless
+machines on one `vde_switch`, whose boot sector sends and receives through an
+NE2000's registers. It needs `nasm`, `vde_switch`, the ROM set and a build
+with automation and VDE:
+`python3 tests/network/net_latch_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
