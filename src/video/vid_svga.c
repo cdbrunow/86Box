@@ -82,6 +82,30 @@ svga_get_pri(void)
     return svga_pri;
 }
 
+/* Whether the primary SVGA card's picture is a graphics mode, whatever the
+   BIOS data area says: Windows' display drivers set the card's registers
+   themselves and leave the BIOS mode byte alone. 0 with no SVGA card (MDA,
+   CGA, EGA and so on), which don't use svga_t. */
+int
+svga_in_graphics_mode(void)
+{
+    const svga_t *svga = svga_pri;
+
+    if (svga == NULL)
+        return 0;
+    /* The same test as svga_recalctimings()'s for text. */
+    if ((svga->gdcreg[6] & 1) || (svga->attrregs[0x10] & 1))
+        return 1;
+    /* Another device draws the picture; those here have no text modes. */
+    if (svga->override)
+        return 1;
+    if (ibm8514_active && (svga->dev8514 != NULL) && ((const ibm8514_t *) svga->dev8514)->on)
+        return 1;
+    if (xga_active && (svga->xga != NULL) && ((const xga_t *) svga->xga)->on)
+        return 1;
+    return 0;
+}
+
 void
 svga_set_poll(svga_t *svga)
 {

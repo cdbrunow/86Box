@@ -80,6 +80,15 @@ NE2000's registers. It needs `nasm`, `vde_switch`, the ROM set and a build
 with automation and VDE:
 `python3 tests/network/net_latch_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# Text screen in graphics modes set without the BIOS
+
+`video/text_graphics_smoke.py` checks that automation's `text` and `wait
+text` take a screen for graphics when a guest has set an SVGA card's
+registers itself, with the BIOS mode byte still at a text mode, and for text
+otherwise, on several video cards. It needs `nasm`, the ROM set and a build
+with automation:
+`python3 tests/video/text_graphics_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run

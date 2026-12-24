@@ -90,6 +90,7 @@ typedef int sock_t;
 #include <86box/thread.h>
 #include <86box/ui.h>
 #include <86box/video.h>
+#include <86box/vid_svga.h>
 #include <86box/version.h>
 #include <86box/nvr.h>
 #include <86box/char.h>
@@ -484,6 +485,10 @@ text_info(text_info_t *ti)
 
     ti->mode = peek_phys(0x449) & 0x7f;
     if ((ti->mode > 3) && (ti->mode != 7))
+        return 0;
+    /* The mode byte is the BIOS's: a display driver that sets the card itself,
+       as Windows' do, leaves it at the last BIOS mode. */
+    if (svga_in_graphics_mode())
         return 0;
     ti->cols = peek_phys(0x44a) | (peek_phys(0x44b) << 8);
     ti->rows = peek_phys(0x484) + 1;
