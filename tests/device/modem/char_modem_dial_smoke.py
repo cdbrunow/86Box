@@ -47,9 +47,9 @@ sounds/modem/ as Carrier Detect's `cdtool sounds import` writes it:
        at RING (ATA): CONNECT comes as long after the ATA's Enter
        (emulated time) as handshake/v32bis.wav lasts (within 25 ms), plus
        the 250 ms an answering modem holds its output after carrier, and
-       `main` correlates (0.9 or more) with that file x 0.75 x 6050 (ATL2),
+       `modem` correlates (0.9 or more) with that file x 0.75 x 6050 (ATL2),
        starting within an audio block (25 ms) of the ATA and ending within
-       50 ms of CONNECT, at the file's peak level; then `main` is silent
+       50 ms of CONNECT, at the file's peak level; then `modem` is silent
 
 Legacy machine (case k): neither key set, the old behaviour:
     k-a  ATDT127.0.0.1:<gateway>    CONNECT
@@ -79,7 +79,7 @@ every call waits for the modem's simulated dialling, ring and handshake.
 `panel` gives `serial[]` with `dcd`; `serial hangup <port>` replies
 `was_connected`; `quit` powers off and exits 0; `--vnc-port`/`--vnc-no-pause`
 for builds with the VNC renderer; replies carry `ms`, the emulated time, and
-`key` replies 2 ms after its last key; `wait text` replies when the text shows; `audio start <dir>` and `audio stop` write `<dir>/main.wav`
+`key` replies 2 ms after its last key; `wait text` replies when the text shows; `audio start <dir>` and `audio stop` write `<dir>/modem.wav`
 (16-bit stereo) and give its `start_ms` and `rate`.
 """
 
@@ -777,7 +777,7 @@ def case_bind(res, name, listen_port, want_loopback_only):
 HANDSHAKE_WAV = "sounds/modem/handshake/v32bis.wav"
 SPEAKER_ATL2 = 11000 * 0.55   # modem_sound_get_buffer's gain after ATZ
 HANDSHAKE_FACTOR = 0.75       # a handshake recording's factor
-AUDIO_BLOCK_MS = 25           # main is made in blocks of about 20 ms, and an event the
+AUDIO_BLOCK_MS = 25           # the stream is made in blocks of about 20 ms, and an event the
                               # modem's speaker takes in a block sounds from its start,
                               # so the handshake can start up to a block before ATA
 ANSWER_WARMUP_MS = 250        # char_modem's in_warmup: an answering modem holds its
@@ -837,7 +837,7 @@ def best_lag(sig, ref, lo, hi):
 
 
 def case_recorded_handshake(term, res, name, listen_port, assetpath, workdir):
-    """Answer a call; CONNECT and `main` follow handshake/v32bis.wav."""
+    """Answer a call; CONNECT and `modem` follow handshake/v32bis.wav."""
     rec_rate, rec_ch, rec = read_wav(os.path.join(assetpath, HANDSHAKE_WAV))
     if rec_rate != 48000 or rec_ch != 1:
         raise HarnessError("%s isn't 48000 Hz mono" % HANDSHAKE_WAV)
@@ -877,17 +877,17 @@ def case_recorded_handshake(term, res, name, listen_port, assetpath, workdir):
     finally:
         caller.close()
     if not problems:
-        main = [seg for seg in stop.get("segments", stop.get("streams", []))
-                if seg.get("name") == "main"]
-        if not main:
-            problems.append("audio stop: no main stream (%s)" % stop)
+        stream = [seg for seg in stop.get("segments", stop.get("streams", []))
+                  if seg.get("name") == "modem"]
+        if not stream:
+            problems.append("audio stop: no modem stream (%s)" % stop)
         else:
-            seg = main[0]
-            rate, ch, pcm = read_wav(os.path.join(audio_dir, seg.get("file") or "main.wav"))
+            seg = stream[0]
+            rate, ch, pcm = read_wav(os.path.join(audio_dir, seg.get("file") or "modem.wav"))
             left = pcm[0::ch]
             start_ms = seg.get("start_ms", stop.get("start_ms"))
             if rate != rec_rate:
-                problems.append("main is %d Hz, the recording %d Hz" % (rate, rec_rate))
+                problems.append("modem is %d Hz, the recording %d Hz" % (rate, rec_rate))
             else:
                 gain = HANDSHAKE_FACTOR * SPEAKER_ATL2 / 32768.0
                 ref = [int(v * gain) for v in rec]
@@ -899,7 +899,7 @@ def case_recorded_handshake(term, res, name, listen_port, assetpath, workdir):
                 peak = max(map(abs, left[lag:lag + len(ref)]))
                 want_peak = max(map(abs, ref))
                 after = left[lag + len(ref) + rate // 100:]
-                detail += ("; main matches %s x %.2f x %.0f: correlation %.3f, from %.0f ms "
+                detail += ("; modem matches %s x %.2f x %.0f: correlation %.3f, from %.0f ms "
                            "after ATA to %.0f ms after CONNECT, peak %d (want %d); then %s"
                            % (HANDSHAKE_WAV, HANDSHAKE_FACTOR, SPEAKER_ATL2, corr, hs_start - ata_ms,
                               hs_end - connect_ms, peak, want_peak,
@@ -913,7 +913,7 @@ def case_recorded_handshake(term, res, name, listen_port, assetpath, workdir):
                 if abs(peak - want_peak) > 0.01 * SPEAKER_ATL2 + 1:
                     problems.append("peak %d, want %d" % (peak, want_peak))
                 if any(after):
-                    problems.append("main not silent after the handshake")
+                    problems.append("modem not silent after the handshake")
     if problems:
         detail = "; ".join(problems) + ("; " + detail if detail else "") + "; screen: " + tail(rows)
     res.report(name, not problems, detail)

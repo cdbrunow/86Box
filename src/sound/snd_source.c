@@ -91,6 +91,27 @@ sound_source_class_count(const int cls)
     return count;
 }
 
+/* The PC speaker and the modems were part of the main stream: they have
+   streams of their own, but run at its rate and in its phase, so that a card
+   finds the same clock with them as without. */
+static int
+sound_source_class_is_main(const int cls)
+{
+    return (cls == (I_NORMAL + 1)) || (cls == (I_SPEAKER + 1)) || (cls == (I_MODEM + 1));
+}
+
+/* The source whose phase the sources of a class take. */
+static sound_source_t *
+sound_source_class_peer(const int cls)
+{
+    for (sound_source_t *src = first_sound_source; src != NULL; src = src->next) {
+        if ((src->cls == cls) || (sound_source_class_is_main(cls) && sound_source_class_is_main(src->cls)))
+            return src;
+    }
+
+    return NULL;
+}
+
 static sound_source_t *
 sound_source_class_first(const int cls)
 {
@@ -108,7 +129,7 @@ sound_source_class_first(const int cls)
 static int
 sound_source_class_frames(const sound_source_t *src)
 {
-    return (src->cls == (I_NORMAL + 1)) ? (sound_sample_rate / 50) : src->buffer_size;
+    return sound_source_class_is_main(src->cls) ? (sound_sample_rate / 50) : src->buffer_size;
 }
 
 static void
@@ -172,7 +193,7 @@ sound_source_class_pending(const uint8_t stream)
 uint64_t
 sound_source_offset_delay(pc_timer_t *timer, uint64_t latch)
 {
-    const sound_source_t *ref = sound_source_class_first(I_NORMAL + 1);
+    const sound_source_t *ref = sound_source_class_peer(I_NORMAL + 1);
     int64_t               period;
     int64_t               diff;
 
@@ -596,11 +617,13 @@ void *
 sound_source_add_stream(const uint8_t stream,
                         void (*get_buffer)(int32_t *buffer, uint16_t len, void *priv), void *priv)
 {
-    sound_source_t *peer = sound_source_class_first(stream + 1);
+    sound_source_t *peer = sound_source_class_peer(stream + 1);
     sound_source_t *src  = NULL;
 
     switch (stream) {
         case I_NORMAL:
+        case I_SPEAKER:
+        case I_MODEM:
             src = (sound_source_t *) sound_source_add_unmerged(sound_sample_rate, sound_sample_rate / 50, get_buffer, priv);
             break;
         case I_MUSIC:

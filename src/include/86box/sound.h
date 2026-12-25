@@ -128,6 +128,8 @@ enum {
     I_HDD,
     I_YM2151,
     I_MIDI,
+    I_SPEAKER, /* the PC speaker */
+    I_MODEM,   /* the modems */
     I_MAX
 };
 

@@ -1048,7 +1048,7 @@ automation_reset(int hard)
 
 /* Every block each sound stream hands to the host backend comes here first,
    on whichever thread made it. The streams the sound core polls on emulated
-   timers (main, music, wavetable, ym2151) are sample-exact: frame n of a
+   timers (main, music, wavetable, ym2151, speaker, modem) are sample-exact: frame n of a
    recording is at start_ms + n / rate. The CD, floppy, hard disk and MIDI
    synth streams are rendered on their own threads, so their timing is only
    as good as the moment each block arrives. */
@@ -1058,7 +1058,8 @@ static void sb_base64(strbuf_t *sb, const uint8_t *data, size_t len);
 #define AUD_RING_SECONDS 30
 #define AUD_MAX_SEGS     16
 
-static const char *aud_names[I_MAX] = { "main", "music", "wavetable", "cd", "fdd", "hdd", "ym2151", "midi" };
+static const char *aud_names[I_MAX] = { "main", "music", "wavetable", "cd", "fdd", "hdd", "ym2151", "midi",
+                                         "speaker", "modem" };
 
 typedef struct {
     int16_t *ring; /* stereo frames, the last AUD_RING_SECONDS */
@@ -1113,7 +1114,8 @@ static double   aud_onset_ms;
 static int
 aud_exact(int src)
 {
-    return (src == I_NORMAL) || (src == I_MUSIC) || (src == I_WT) || (src == I_YM2151);
+    return (src == I_NORMAL) || (src == I_MUSIC) || (src == I_WT) || (src == I_YM2151) ||
+           (src == I_SPEAKER) || (src == I_MODEM);
 }
 
 static void

@@ -109,6 +109,15 @@ Ctrl+Alt+Del and after a hard reset, and no `post` without the card. It needs
 `nasm`, the ROM set and a build with automation:
 `python3 tests/device/postcard_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# The PC speaker's and the modems' streams
+
+`sound/streams_smoke.py` checks that automation gives the PC speaker, the
+modem and the sound card a stream each: with one of them sounding, `audio
+level` has it in its own stream and silence in the others, and the pitch is
+right. It checks too that a machine without a sound card has no `main`. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/sound/streams_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
@@ -150,7 +159,7 @@ other than North America keeps the sound made in code.
 `modem_sound_tests_*` (`ModemSound.*`) cover the sounds made in code.
 With `--assetpath <folder>` holding `sounds/modem/`,
 `device/modem/char_modem_dial_smoke.py` adds case `s`: an answered
-V.32bis call whose `CONNECT` and recorded `main` audio follow
+V.32bis call whose `CONNECT` and recorded `modem` audio follow
 `handshake/v32bis.wav`. See
 [the modem speaker's recordings](../doc/specifications/modem-recordings.md).
 
