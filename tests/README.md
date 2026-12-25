@@ -101,6 +101,14 @@ the ROM set and a build with automation:
 `serial_backend_tests` (`SerialBackend.CutsWires`) checks the same on the
 backend's four functions alone.
 
+# POST card codes
+
+`device/postcard_smoke.py` checks `post` in automation's `panel` in a headless
+machine: nothing written, one code, the last two, one written again, after
+Ctrl+Alt+Del and after a hard reset, and no `post` without the card. It needs
+`nasm`, the ROM set and a build with automation:
+`python3 tests/device/postcard_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run

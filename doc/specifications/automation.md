@@ -102,7 +102,7 @@ startup), `frames` (frames rendered) and `held`.
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
 | `serial hangup <port>` | On a port with the modem backend (`char_modem`), the far end of the call hangs up. Reply has `port` and `was_connected` (false, and nothing done, if there was no call). Fails with `not a modem` on any other backend. See [Modem calls](#modem-calls). |
 | `serial cut <port> <mask>` | Cut wires between COM`<port>` and its backend, whichever it is: `<mask>`, 0 to 255, is the sum of 1 TD, 2 RD, 4 RTS, 8 CTS, 16 DTR, 32 DSR, 64 DCD and 128 RI; 0 joins them all again. Reply has `port` and `mask`. Fails with `no such port` or `bad mask`. See [Cut wires](#cut-wires). |
-| `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind` and `serial`. See [Front panels](#front-panels). |
+| `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind`, `serial` and, with the POST card, `post`. See [Front panels](#front-panels). |
 | `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `tape`: each enabled tape drive's `drive`, `model`, `bus`, `medium` (the medium type a new tape gets), `file` (or `null`) and `wp`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
 | `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes: `not a text mode`, with the BIOS mode byte as `mode`. A mode is graphics when the BIOS mode byte (0x449) isn't 0–3 or 7, or when an SVGA card's own registers say so, whatever that byte is (Windows' display drivers set the card without the BIOS). `wait text` never matches meanwhile. |
 | `memr <addr> <len> [<view>] [<width>]` | Read up to 65536 bytes of memory, anywhere in the 4 GB address space; `data` is hex. See [Memory views](#memory-views) for `view` and `width`. |
@@ -203,6 +203,12 @@ enough to poll at frame rate (30 Hz or so), held or paused:
   `dsr`, `dcd`, `ri`), whether it sent (`tx`) or received (`rx`) anything
   since the last `panel`, and the bytes it has sent and received since
   startup.
+- `post` is there when the machine has the POST card (`[Other peripherals]
+  postcard_enabled = 1`): the code it shows and the one before it, as numbers,
+  for example `"post":[78,77]`. One not written since the machine started or
+  was last hard reset is `null`. As on the status bar, a code written again
+  while it is showing isn't a new one, and a card with more than one port
+  (the PCjr's) gives the first one's codes.
 
 `panel` only reads; like every request it is answered between quanta, so a
 reply takes about a millisecond.

@@ -87,6 +87,7 @@ typedef int sock_t;
 #include <86box/path.h>
 #include <86box/pci.h>
 #include <86box/plat.h>
+#include <86box/postcard.h>
 #include <86box/thread.h>
 #include <86box/ui.h>
 #include <86box/video.h>
@@ -940,6 +941,7 @@ static void
 cmd_panel(void)
 {
     uint8_t cl = 0, nl = 0, sl = 0;
+    int     post[2];
     int     first = 1;
 
     keyboard_get_states(&cl, &nl, &sl, NULL);
@@ -1017,7 +1019,19 @@ cmd_panel(void)
                   (unsigned long long) tx_bytes, (unsigned long long) rx_bytes);
         first = 0;
     }
-    sb_printf(&resp, "]}");
+    sb_printf(&resp, "]");
+
+    if (postcard_get_codes(&post[0], &post[1])) {
+        sb_printf(&resp, ",\"post\":[");
+        for (int i = 0; i < 2; i++) {
+            if (post[i] < 0)
+                sb_printf(&resp, "%snull", i ? "," : "");
+            else
+                sb_printf(&resp, "%s%d", i ? "," : "", post[i]);
+        }
+        sb_printf(&resp, "]");
+    }
+    sb_printf(&resp, "}");
 }
 
 void
