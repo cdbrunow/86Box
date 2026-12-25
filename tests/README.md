@@ -118,6 +118,15 @@ right. It checks too that a machine without a sound card has no `main`. It
 needs `nasm`, the ROM set and a build with automation:
 `python3 tests/sound/streams_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# A serial port's address and IRQ
+
+`device/serial_settings_smoke.py` checks the `serialN_addr` and `serialN_irq`
+keys: a boot sector looks for UARTs at the usual addresses and at 280h to
+298h, and sees which IRQ each raises. It needs `nasm`, the ROM set and a build
+with automation:
+`python3 tests/device/serial_settings_smoke.py --86box build/src/86Box --rompath <roms>`.
+See [the keys](../doc/specifications/serial-port-settings.md).
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run

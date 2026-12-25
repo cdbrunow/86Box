@@ -200,6 +200,18 @@ serial_cut_get(const serial_endpoint_t *ep)
 
 /* ---- COM ports: policy on top of the seam ------------------------------- */
 
+int
+serial_addr_valid(int addr)
+{
+    return (addr >= 0x100) && (addr <= 0x3f8) && !(addr & 0x07);
+}
+
+int
+serial_irq_valid(int irq)
+{
+    return ((irq >= 3) && (irq <= 7)) || ((irq >= 9) && (irq <= 12)) || (irq == 14) || (irq == 15);
+}
+
 /* Hand the chip the device a COM port is waiting for, when the chip is there.
    Both sides call this, so the order of attach and chip init does not
    matter. */

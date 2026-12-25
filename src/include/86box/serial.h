@@ -50,6 +50,7 @@
 // The following support being assingned IRQ 3, 4, 5, 9, 10, 11, 12 or 15
 // There doesn't appear to be any specific standard however
 // So defaults have been chosen arbitarily
+// serialN_addr and serialN_irq move a port in the configuration file
 // TODO: Allow configuration of the IRQ in the UI
 //#define COM5_ADDR 0x03f0
 //#define COM5_IRQ  3
@@ -269,6 +270,11 @@ typedef struct ser_port_s {
     uint8_t hotunplug;
     int     device;
 
+    /* Where serial_standalone_init() puts the port's chip, when the
+       configuration says; 0 for the default settings above. */
+    uint16_t addr;
+    uint8_t  irq;
+
     /* The chip's end of the seam, set by the chip when it takes this port and
        cleared when it goes away. The host layer hands a chardev or a device
        backend to it, or releases it with NULL. */
@@ -281,6 +287,10 @@ typedef struct ser_port_s {
 } ser_port_t;
 
 extern ser_port_t com_ports[SERIAL_MAX];
+
+/* Whether a port may be put at this address, or on this IRQ. */
+extern int serial_addr_valid(int addr);
+extern int serial_irq_valid(int irq);
 
 /* Storage for an in-machine device's callbacks; owned by serial_host.c. */
 extern void serial_device_attach(int port);
