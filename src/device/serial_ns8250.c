@@ -1284,8 +1284,14 @@ serial_standalone_init(void)
        scratch register, and IBM OS/2's COM01.SYS would reject a 286 machine fitted with an 8250. */
     const device_t *uart = (machine_get_type(machine) >= MACHINE_TYPE_286) ? &ns16450_device : &ns8250_device;
 
-    while (next_inst < (SERIAL_MAX - 1))
-        device_add_inst(uart, next_inst + 1);
+    while (next_inst < (SERIAL_MAX - 1)) {
+        const ser_port_t *port = &com_ports[next_inst];
+        serial_t         *dev  = (serial_t *) device_add_inst(uart, next_inst + 1);
+
+        /* serial_init() has put it at the default settings. */
+        if (port->enabled && (dev != NULL) && (port->addr || port->irq))
+            serial_setup(dev, port->addr ? port->addr : dev->base_address, port->irq ? port->irq : dev->irq);
+    }
 }
 
 const device_t ns8250_device = {

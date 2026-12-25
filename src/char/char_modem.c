@@ -4843,7 +4843,7 @@ modem_init(UNUSED(const device_t *info))
     modem_sound_set_region(modem->sound, device_get_config_int("sound_region"));
     modem_load_sound_config(modem->sound);
     sound_in_add_handler(modem_voice_capture, modem);
-    modem->sound_source = sound_source_add_stream(I_NORMAL, modem_voice_playback, modem);
+    modem->sound_source = sound_source_add_stream(I_MODEM, modem_voice_playback, modem);
     modem->listen_port = device_get_config_int("listen_port");
     {
         const char *addr = device_get_config_string("listen_addr");

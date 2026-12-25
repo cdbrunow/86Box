@@ -50,6 +50,7 @@
 // The following support being assingned IRQ 3, 4, 5, 9, 10, 11, 12 or 15
 // There doesn't appear to be any specific standard however
 // So defaults have been chosen arbitarily
+// serialN_addr and serialN_irq move a port in the configuration file
 // TODO: Allow configuration of the IRQ in the UI
 //#define COM5_ADDR 0x03f0
 //#define COM5_IRQ  3
@@ -95,6 +96,7 @@ typedef struct serial_backend_store_s {
     char_port_t            *port;   /* chardev backend only */
     struct serial_s        *serial; /* device backend only */
     struct serial_device_s *sd;     /* device backend only */
+    uint32_t                control; /* chardev backend only: DTR, RTS and break as the chip has them */
 } serial_backend_store_t;
 
 /* Adapter for a host chardev; the storage belongs to the calling chip. */
@@ -186,6 +188,19 @@ extern int  serial_endpoint_get_line(serial_endpoint_t *ep, uint32_t line);
 extern void     serial_activity_count(serial_endpoint_t *ep, uint32_t dir);
 extern uint32_t serial_activity_take(int port, uint64_t *tx_bytes, uint64_t *rx_bytes);
 
+/* Wires cut between a COM port and its host backend, as a breakout box's
+   switches do: a mask per port, which outlives a hard reset. */
+#define SERIAL_CUT_TD  0x01
+#define SERIAL_CUT_RD  0x02
+#define SERIAL_CUT_RTS 0x04
+#define SERIAL_CUT_CTS 0x08
+#define SERIAL_CUT_DTR 0x10
+#define SERIAL_CUT_DSR 0x20
+#define SERIAL_CUT_DCD 0x40
+#define SERIAL_CUT_RI  0x80
+extern void    serial_cut_set(int port, uint8_t mask);
+extern uint8_t serial_cut_get(const serial_endpoint_t *ep);
+
 typedef struct serial_s {
     uint8_t lsr;
     uint8_t thr;
@@ -255,6 +270,11 @@ typedef struct ser_port_s {
     uint8_t hotunplug;
     int     device;
 
+    /* Where serial_standalone_init() puts the port's chip, when the
+       configuration says; 0 for the default settings above. */
+    uint16_t addr;
+    uint8_t  irq;
+
     /* The chip's end of the seam, set by the chip when it takes this port and
        cleared when it goes away. The host layer hands a chardev or a device
        backend to it, or releases it with NULL. */
@@ -267,6 +287,10 @@ typedef struct ser_port_s {
 } ser_port_t;
 
 extern ser_port_t com_ports[SERIAL_MAX];
+
+/* Whether a port may be put at this address, or on this IRQ. */
+extern int serial_addr_valid(int addr);
+extern int serial_irq_valid(int irq);
 
 /* Storage for an in-machine device's callbacks; owned by serial_host.c. */
 extern void serial_device_attach(int port);

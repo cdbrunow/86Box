@@ -1211,7 +1211,7 @@ modem_sound_init(void)
             sound->pending_arg = 0;
             atomic_store(&sound->read_index, atomic_load(&sound->write_index));
             if (sound->source == NULL)
-                sound->source = sound_source_add_stream(I_NORMAL, modem_sound_get_buffer, sound);
+                sound->source = sound_source_add_stream(I_MODEM, modem_sound_get_buffer, sound);
             return sound;
         }
     }

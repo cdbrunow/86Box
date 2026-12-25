@@ -92,7 +92,7 @@ startup), `frames` (frames rendered) and `held`.
 | `screenshot <path>` | Write the most recent frame of monitor 0 as a PNG file. Reply has `w`, `h`. |
 | `record start <interval_ms> [<dir>]` / `record stop` | Save the displayed frame every `interval_ms` of emulated time, whatever advances the clock (steps, waits, real time): with `<dir>` (which must exist) as `<dir>/<emulated ms>.png`; without, in memory for `record pull`, for a client on another machine. `stop` replies with the number of frames written. Each frame saved also gets a line in `<dir>/frames.jsonl`: `ms`, `cycles` (CPU cycles since the recording started, the time base the timers run on), `us` (the same in microseconds), `frame` (frames rendered since startup) and `audio`, each sample-exact sound stream's position in samples since `audio start`, when one is recording. |
 | `record pull [<max_frames>]` | The frames recorded in memory since the last pull, oldest first, at most `max_frames` (default 32): each with the same fields as a `frames.jsonl` line, `w`, `h`, `key`, and `zstd`, base64 zstd of the frame as RGB24 (`w` × `h` × 3 bytes), XORed byte by byte with the previous frame in the reply sequence unless `key`. Key frames come first and after a size change or a gap. With `lost` (frames skipped because more than 256 MB were waiting; the next frame after them is a key frame), `pending` (frames still waiting) and `recording`. Works after `record stop`, for the last frames. |
-| `audio start [<dir>]` / `audio stop` | Record every sound stream: with `<dir>`, as `<dir>/<stream>.wav`; without, in memory only, for a client on another machine to fetch with `audio pull`. The WAVs are (16-bit stereo, each at its own rate): `main` (the sound cards' digital audio, at the configured sample rate), `music` (OPL FM and the PC speaker, 49716 Hz), `wavetable`, `ym2151`, `cd`, `fdd`, `hdd`, `midi`. The streams polled on emulated timers (`main`, `music`, `wavetable`, `ym2151`) are sample-exact: frame n is at `start_ms + n * 1000 / rate`. The others are rendered on their own threads and are dated by when their blocks arrive. A stream whose rate changes goes on in a new segment (`<stream>-2.wav` and so on). `stop` replies with `start_ms` and each segment's `name`, `segment`, `rate`, `frames`, `start_ms`, `exact` and `file` (with a directory), and for a sample-exact stream `drift_frames`: frames written and pending, against the emulated time elapsed (0 means no gap). Capture runs whether or not the host has a sound device, and while fast-forwarding. |
+| `audio start [<dir>]` / `audio stop` | Record every sound stream: with `<dir>`, as `<dir>/<stream>.wav`; without, in memory only, for a client on another machine to fetch with `audio pull`. The WAVs are (16-bit stereo, each at its own rate): `main` (the sound cards' digital audio, at the configured sample rate), `music` (OPL FM, 49716 Hz), `wavetable`, `ym2151`, `cd`, `fdd`, `hdd`, `midi`, `speaker` (the PC speaker) and `modem` (every modem's speaker and voice), both at `main`'s rate. A machine has only the streams of what is in it: without a sound card there is no `main`. A PCjr or Tandy, whose sound chip mixes the speaker in, has it in `main`. The streams polled on emulated timers (`main`, `music`, `wavetable`, `ym2151`, `speaker`, `modem`) are sample-exact: frame n is at `start_ms + n * 1000 / rate`. The others are rendered on their own threads and are dated by when their blocks arrive. A stream whose rate changes goes on in a new segment (`<stream>-2.wav` and so on). `stop` replies with `start_ms` and each segment's `name`, `segment`, `rate`, `frames`, `start_ms`, `exact` and `file` (with a directory), and for a sample-exact stream `drift_frames`: frames written and pending, against the emulated time elapsed (0 means no gap). Capture runs whether or not the host has a sound device, and while fast-forwarding. |
 | `audio level <ms>` | Peak and RMS level (dBFS) of each stream over its last `ms` (up to 30 s), with `rate` and `last_ms`, when its last block arrived. |
 | `audio read <stream> <ms>` | The stream's last `ms` (up to 30 s) as base64 16-bit stereo `data`, with `rate`, `frames` and `end_ms`. |
 | `audio tone <hz> [<dBFS>]` | Feed a sine wave into guest audio input on both channels. The default level is −6 dBFS. Use `audio tone 0` to restore host input. |
@@ -101,7 +101,8 @@ startup), `frames` (frames rendered) and `held`.
 | `serial write <port> <hex>` | Queue bytes for the guest to receive on COM`<port>` (up to 65536 waiting). Reply has `queued` and `pending`; fails with `input queue full`, queueing nothing, if they don't fit. |
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
 | `serial hangup <port>` | On a port with the modem backend (`char_modem`), the far end of the call hangs up. Reply has `port` and `was_connected` (false, and nothing done, if there was no call). Fails with `not a modem` on any other backend. See [Modem calls](#modem-calls). |
-| `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind` and `serial`. See [Front panels](#front-panels). |
+| `serial cut <port> <mask>` | Cut wires between COM`<port>` and its backend, whichever it is: `<mask>`, 0 to 255, is the sum of 1 TD, 2 RD, 4 RTS, 8 CTS, 16 DTR, 32 DSR, 64 DCD and 128 RI; 0 joins them all again. Reply has `port` and `mask`. Fails with `no such port` or `bad mask`. See [Cut wires](#cut-wires). |
+| `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind`, `serial` and, with the POST card, `post`. See [Front panels](#front-panels). |
 | `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `tape`: each enabled tape drive's `drive`, `model`, `bus`, `medium` (the medium type a new tape gets), `file` (or `null`) and `wp`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
 | `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes: `not a text mode`, with the BIOS mode byte as `mode`. A mode is graphics when the BIOS mode byte (0x449) isn't 0–3 or 7, or when an SVGA card's own registers say so, whatever that byte is (Windows' display drivers set the card without the BIOS). `wait text` never matches meanwhile. |
 | `memr <addr> <len> [<view>] [<width>]` | Read up to 65536 bytes of memory, anywhere in the 4 GB address space; `data` is hex. See [Memory views](#memory-views) for `view` and `width`. |
@@ -202,6 +203,12 @@ enough to poll at frame rate (30 Hz or so), held or paused:
   `dsr`, `dcd`, `ri`), whether it sent (`tx`) or received (`rx`) anything
   since the last `panel`, and the bytes it has sent and received since
   startup.
+- `post` is there when the machine has the POST card (`[Other peripherals]
+  postcard_enabled = 1`): the code it shows and the one before it, as numbers,
+  for example `"post":[78,77]`. One not written since the machine started or
+  was last hard reset is `null`. As on the status bar, a code written again
+  while it is showing isn't a new one, and a card with more than one port
+  (the PCjr's) gives the first one's codes.
 
 `panel` only reads; like every request it is answered between quanta, so a
 reply takes about a millisecond.
@@ -295,6 +302,25 @@ A held run is repeatable here as elsewhere: the same input at the same
 emulated times gives the same bytes at the same positions and `last_ms`.
 
 The backend is only built with `-D AUTOMATION=ON`.
+
+## Cut wires
+
+`serial cut <port> <mask>` does what the switches of an RS-232 breakout box
+do, on a COM port with any backend. Each command replaces the port's mask,
+which is 0 at startup and outlives a hard reset.
+
+- **TD, RD:** what is sent on a cut wire is lost, at the line's pace; it
+  isn't kept for when the wire is joined again. `panel` counts a byte lost on
+  TD as sent and one lost on RD not at all. With TD cut the backend sees no
+  break either.
+- **RTS, DTR:** the backend sees a cut line off, at once, and as the guest
+  has it once it is joined again. `panel` goes on giving them as the guest
+  sets them.
+- **CTS, DSR, DCD, RI:** the guest sees a cut line off. A backend that
+  reports no lines (a named pipe) has none to cut.
+
+A device inside the machine, such as a serial mouse, isn't a backend: the
+command is accepted and does nothing to it.
 
 ## Modem calls
 

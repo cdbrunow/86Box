@@ -28,11 +28,17 @@
 
 /* ---- adapter for a host chardev ---------------------------------------- */
 
-/* Every store is the one inside an endpoint; count activity on that. */
+/* Every store is the one inside an endpoint. */
+static serial_endpoint_t *
+endpoint(void *priv)
+{
+    return (serial_endpoint_t *) ((char *) priv - offsetof(serial_endpoint_t, store));
+}
+
 static void
 count(void *priv, uint32_t dir)
 {
-    serial_activity_count((serial_endpoint_t *) ((char *) priv - offsetof(serial_endpoint_t, store)), dir);
+    serial_activity_count(endpoint(priv), dir);
 }
 
 static int
@@ -42,6 +48,8 @@ chardev_read_byte(void *priv)
     uint8_t      val  = 0;
 
     if (port->chardev.read(&val, 1, port->chardev.priv) > 0) {
+        if (serial_cut_get(endpoint(priv)) & SERIAL_CUT_RD)
+            return -1; /* lost on the line */
         count(priv, SERIAL_ACT_RX);
         return (int) val;
     }
@@ -55,23 +63,46 @@ chardev_write_byte(void *priv, uint8_t val)
     char_port_t *port = ((serial_backend_store_t *) priv)->port;
 
     count(priv, SERIAL_ACT_TX);
+    if (serial_cut_get(endpoint(priv)) & SERIAL_CUT_TD)
+        return;
     port->chardev.write(&val, 1, port->chardev.priv);
 }
 
 static uint32_t
 chardev_status(void *priv)
 {
-    char_port_t *port = ((serial_backend_store_t *) priv)->port;
+    char_port_t  *port  = ((serial_backend_store_t *) priv)->port;
+    const uint8_t cut   = serial_cut_get(endpoint(priv));
+    uint32_t      flags = port->chardev.status(port->chardev.priv);
 
-    return port->chardev.status(port->chardev.priv);
+    if (cut & SERIAL_CUT_CTS)
+        flags &= ~CHAR_COM_CTS;
+    if (cut & SERIAL_CUT_DSR)
+        flags &= ~CHAR_COM_DSR;
+    if (cut & SERIAL_CUT_DCD)
+        flags &= ~CHAR_COM_DCD;
+    if (cut & SERIAL_CUT_RI)
+        flags &= ~CHAR_COM_RI;
+
+    return flags;
 }
 
 static void
 chardev_control(void *priv, uint32_t flags)
 {
-    char_port_t *port = ((serial_backend_store_t *) priv)->port;
+    serial_backend_store_t *store = (serial_backend_store_t *) priv;
+    const uint8_t           cut   = serial_cut_get(endpoint(priv));
 
-    port->chardev.control(flags, port->chardev.priv);
+    store->control = flags;
+
+    if (cut & SERIAL_CUT_DTR)
+        flags &= ~CHAR_COM_DTR;
+    if (cut & SERIAL_CUT_RTS)
+        flags &= ~CHAR_COM_RTS;
+    if (cut & SERIAL_CUT_TD)
+        flags &= ~CHAR_COM_BREAK; /* a break is TD held at space */
+
+    store->port->chardev.control(flags, store->port->chardev.priv);
 }
 
 static void

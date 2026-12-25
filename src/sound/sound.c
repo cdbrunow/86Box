@@ -68,7 +68,8 @@ static void sound_stream_load_gains(void);
 static void *sound_streams[I_MAX]                = { NULL };
 static unsigned long long sound_stream_buf_sizes[I_MAX] = {
     0, (MUSICBUFLEN << 1), (WTBUFLEN << 1),     (CD_BUFLEN << 1),
-    0, 0,                  (YM2151BUFLEN << 1), 0
+    0, 0,                  (YM2151BUFLEN << 1), 0,
+    0, 0
 };
 static int   sound_output_initialized            = 0;
 static int   sound_output_atexit_registered      = 0;
@@ -77,7 +78,7 @@ int  midi_freq                          = 44100;
 int  midi_buf_size                      = 4410;
 
 unsigned long long src_freqs[I_MAX] = {
-    0, MUSIC_FREQ, WT_FREQ, CD_FREQ, 0, 0, YM2151_FREQ, 0
+    0, MUSIC_FREQ, WT_FREQ, CD_FREQ, 0, 0, YM2151_FREQ, 0, 0, 0
 };
 
 #define NUM_SOUND_HANDLERS 16
@@ -551,7 +552,8 @@ sound_output_init(void)
         src_freqs[I_MIDI]              = midi_freq;
     }
 
-    /* Streams: 0=main, 1=music, 2=wt, 3=cd, 4=fdd, 5=hdd, 6=ym2151, 7=midi (optional) */
+    /* Streams: 0=main, 1=music, 2=wt, 3=cd, 4=fdd, 5=hdd, 6=ym2151, 7=midi (optional);
+       the speaker's and the modems' get their sources as the cards' do. */
     const int streams = I_MIDI + !!init_midi;
 
     for (int i = 0; i < streams; i++) {
@@ -725,6 +727,8 @@ sound_stream_rate(const uint8_t src)
 {
     switch (src) {
         case I_NORMAL:
+        case I_SPEAKER:
+        case I_MODEM:
         case I_FDD:
         case I_HDD:
             return sound_sample_rate;

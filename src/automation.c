@@ -87,6 +87,7 @@ typedef int sock_t;
 #include <86box/path.h>
 #include <86box/pci.h>
 #include <86box/plat.h>
+#include <86box/postcard.h>
 #include <86box/thread.h>
 #include <86box/ui.h>
 #include <86box/video.h>
@@ -940,6 +941,7 @@ static void
 cmd_panel(void)
 {
     uint8_t cl = 0, nl = 0, sl = 0;
+    int     post[2];
     int     first = 1;
 
     keyboard_get_states(&cl, &nl, &sl, NULL);
@@ -1017,7 +1019,19 @@ cmd_panel(void)
                   (unsigned long long) tx_bytes, (unsigned long long) rx_bytes);
         first = 0;
     }
-    sb_printf(&resp, "]}");
+    sb_printf(&resp, "]");
+
+    if (postcard_get_codes(&post[0], &post[1])) {
+        sb_printf(&resp, ",\"post\":[");
+        for (int i = 0; i < 2; i++) {
+            if (post[i] < 0)
+                sb_printf(&resp, "%snull", i ? "," : "");
+            else
+                sb_printf(&resp, "%s%d", i ? "," : "", post[i]);
+        }
+        sb_printf(&resp, "]");
+    }
+    sb_printf(&resp, "}");
 }
 
 void
@@ -1034,7 +1048,7 @@ automation_reset(int hard)
 
 /* Every block each sound stream hands to the host backend comes here first,
    on whichever thread made it. The streams the sound core polls on emulated
-   timers (main, music, wavetable, ym2151) are sample-exact: frame n of a
+   timers (main, music, wavetable, ym2151, speaker, modem) are sample-exact: frame n of a
    recording is at start_ms + n / rate. The CD, floppy, hard disk and MIDI
    synth streams are rendered on their own threads, so their timing is only
    as good as the moment each block arrives. */
@@ -1044,7 +1058,8 @@ static void sb_base64(strbuf_t *sb, const uint8_t *data, size_t len);
 #define AUD_RING_SECONDS 30
 #define AUD_MAX_SEGS     16
 
-static const char *aud_names[I_MAX] = { "main", "music", "wavetable", "cd", "fdd", "hdd", "ym2151", "midi" };
+static const char *aud_names[I_MAX] = { "main", "music", "wavetable", "cd", "fdd", "hdd", "ym2151", "midi",
+                                         "speaker", "modem" };
 
 typedef struct {
     int16_t *ring; /* stereo frames, the last AUD_RING_SECONDS */
@@ -1099,7 +1114,8 @@ static double   aud_onset_ms;
 static int
 aud_exact(int src)
 {
-    return (src == I_NORMAL) || (src == I_MUSIC) || (src == I_WT) || (src == I_YM2151);
+    return (src == I_NORMAL) || (src == I_MUSIC) || (src == I_WT) || (src == I_YM2151) ||
+           (src == I_SPEAKER) || (src == I_MODEM);
 }
 
 static void
@@ -2432,6 +2448,20 @@ handle_request(char *line)
             const int was = char_modem_hangup(com_ports[port - 1].char_port.chardev.priv);
             resp.len = 0;
             sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"was_connected\":%s}", port, was ? "true" : "false");
+        }
+    } else if (!strcmp(argv[0], "serial") && (argc == 4) && !strcmp(argv[1], "cut")) {
+        /* serial cut <port> <mask>: wires cut between the port and its backend */
+        char *end, *mask_end;
+        long  port = strtol(argv[2], &end, 10);
+        long  mask = strtol(argv[3], &mask_end, 0);
+        if ((*end != '\0') || (port < 1) || (port > SERIAL_MAX) || !com_ports[port - 1].enabled) {
+            respond_error("no such port");
+        } else if ((mask_end == argv[3]) || (*mask_end != '\0') || (mask < 0) || (mask > 255)) {
+            respond_error("bad mask");
+        } else {
+            serial_cut_set((int) port - 1, (uint8_t) mask);
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"mask\":%ld}", port, mask);
         }
     } else if (!strcmp(argv[0], "serial") && (argc >= 3) && (argc <= 5) && !strcmp(argv[1], "read")) {
         cmd_serial_read(argc, argv);

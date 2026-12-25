@@ -89,6 +89,44 @@ otherwise, on several video cards. It needs `nasm`, the ROM set and a build
 with automation:
 `python3 tests/video/text_graphics_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# Cut serial wires
+
+`device/serial_cut_smoke.py` checks automation's `serial cut` in a headless
+machine whose boot sector sends and receives on a loopback plug and on the
+automation backend: each of the eight wires cut alone and joined again, a
+mask over a hard reset, and the errors. A second machine checks it on the
+modem: no answer with TD cut, and a call lost when DTR is. It needs `nasm`,
+the ROM set and a build with automation:
+`python3 tests/device/serial_cut_smoke.py --86box build/src/86Box --rompath <roms>`.
+`serial_backend_tests` (`SerialBackend.CutsWires`) checks the same on the
+backend's four functions alone.
+
+# POST card codes
+
+`device/postcard_smoke.py` checks `post` in automation's `panel` in a headless
+machine: nothing written, one code, the last two, one written again, after
+Ctrl+Alt+Del and after a hard reset, and no `post` without the card. It needs
+`nasm`, the ROM set and a build with automation:
+`python3 tests/device/postcard_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# The PC speaker's and the modems' streams
+
+`sound/streams_smoke.py` checks that automation gives the PC speaker, the
+modem and the sound card a stream each: with one of them sounding, `audio
+level` has it in its own stream and silence in the others, and the pitch is
+right. It checks too that a machine without a sound card has no `main`. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/sound/streams_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# A serial port's address and IRQ
+
+`device/serial_settings_smoke.py` checks the `serialN_addr` and `serialN_irq`
+keys: a boot sector looks for UARTs at the usual addresses and at 280h to
+298h, and sees which IRQ each raises. It needs `nasm`, the ROM set and a build
+with automation:
+`python3 tests/device/serial_settings_smoke.py --86box build/src/86Box --rompath <roms>`.
+See [the keys](../doc/specifications/serial-port-settings.md).
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
@@ -130,7 +168,7 @@ other than North America keeps the sound made in code.
 `modem_sound_tests_*` (`ModemSound.*`) cover the sounds made in code.
 With `--assetpath <folder>` holding `sounds/modem/`,
 `device/modem/char_modem_dial_smoke.py` adds case `s`: an answered
-V.32bis call whose `CONNECT` and recorded `main` audio follow
+V.32bis call whose `CONNECT` and recorded `modem` audio follow
 `handshake/v32bis.wav`. See
 [the modem speaker's recordings](../doc/specifications/modem-recordings.md).
 

@@ -25,6 +25,10 @@ extern const device_t postcard_device;
 /* Functions. */
 extern void postcard_pc98_diag_write(uint8_t value);
 
+/* The code the card shows and the one before it, each -1 if not written since
+   the last hard reset. Returns 0 if the machine has no card. */
+extern int  postcard_get_codes(int *last, int *prev);
+
 #ifdef __cplusplus
 }
 #endif

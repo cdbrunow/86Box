@@ -553,7 +553,7 @@ speaker_init(const device_t *info)
     if ((speaker_route != NULL) && !dev->pin_driven)
         speaker_use_clock(dev, speaker_route);
     else {
-        dev->source = sound_source_add_stream(I_NORMAL, speaker_get_buffer, dev);
+        dev->source = sound_source_add_stream(I_SPEAKER, speaker_get_buffer, dev);
         speaker_use_clock(dev, dev->source);
     }
 

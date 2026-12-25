@@ -36,6 +36,7 @@ static uint8_t  postcard_ports_num = 1;
 static uint8_t  postcard_prev_codes[POSTCARDS_NUM];
 static uint8_t  postcard_dell_mode = 0;
 static uint8_t  postcard_pc98_mode     = 0;
+static uint8_t  postcard_present       = 0;
 static char     postcard_prev_diags[5] = { 0 };
 #define UISTR_LEN 32
 static char postcard_str[UISTR_LEN]; /* UI output string */
@@ -190,6 +191,15 @@ postcard_pc98_diag_write(uint8_t val)
     postcard_setui();
 }
 
+int
+postcard_get_codes(int *last, int *prev)
+{
+    *last = postcard_written[0] ? postcard_codes[0] : -1;
+    *prev = (postcard_written[0] > 1) ? postcard_prev_codes[0] : -1;
+
+    return postcard_present;
+}
+
 static int
 postcard_cmp_diags(uint32_t val)
 {
@@ -274,6 +284,8 @@ postcard_init(UNUSED(const device_t *info))
         io_sethandler(is486 ? 0x00e0 : 0x00e4, 0x0001,
                       NULL, NULL, NULL, NULL, NULL, postcard_writel, NULL);
 
+    postcard_present = 1;
+
     return postcard_write;
 }
 
@@ -283,6 +295,8 @@ postcard_close(UNUSED(void *priv))
     if (postcard_port)
         io_removehandler(postcard_port, postcard_ports_num,
                          NULL, NULL, NULL, postcard_write, NULL, NULL, NULL);
+
+    postcard_present = 0;
 }
 
 const device_t postcard_device = {

@@ -1415,6 +1415,19 @@ load_ports(void)
         else
             p = ini_section_get_string(cat, temp, "none");
         com_ports[c].device = config_known(char_get_from_internal_name(p, DEVICE_COM), STRING_UNSUPPORTED_SERIAL, p);
+
+        /* An address (hexadecimal) and IRQ other than the port's usual ones. */
+        sprintf(temp, "serial%d_addr", c + 1);
+        int addr          = ini_section_get_hex16(cat, temp, 0);
+        com_ports[c].addr = serial_addr_valid(addr) ? addr : 0;
+        if (!com_ports[c].addr && ini_section_get_string(cat, temp, NULL))
+            always_log("Config: %s is not an address a serial port can have\n", temp);
+
+        sprintf(temp, "serial%d_irq", c + 1);
+        int irq          = ini_section_get_int(cat, temp, 0);
+        com_ports[c].irq = serial_irq_valid(irq) ? irq : 0;
+        if (!com_ports[c].irq && ini_section_get_string(cat, temp, NULL))
+            always_log("Config: %s is not an IRQ a serial port can have\n", temp);
     }
 
     for (int c = 0; c < PARALLEL_MAX; c++) {
@@ -4375,6 +4388,18 @@ save_ports(void)
             ini_section_delete_var(cat, temp);
         else
             ini_section_set_string(cat, temp, char_get_device(com_ports[c].device)->internal_name);
+
+        sprintf(temp, "serial%d_addr", c + 1);
+        if (com_ports[c].addr)
+            ini_section_set_hex16(cat, temp, com_ports[c].addr);
+        else
+            ini_section_delete_var(cat, temp);
+
+        sprintf(temp, "serial%d_irq", c + 1);
+        if (com_ports[c].irq)
+            ini_section_set_int(cat, temp, com_ports[c].irq);
+        else
+            ini_section_delete_var(cat, temp);
     }
 
     for (int c = 0; c < PARALLEL_MAX; c++) {

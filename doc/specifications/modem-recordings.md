@@ -93,6 +93,6 @@ recordings.
 
 `tests/device/modem/char_modem_dial_smoke.py --assetpath <folder>` adds
 case s: a machine at `sound_standard` 5 answers a call, `CONNECT` comes
-as long after `ATA` as `handshake/v32bis.wav` lasts, and the `main`
+as long after `ATA` as `handshake/v32bis.wav` lasts, and the `modem`
 stream recorded meanwhile with `audio start` correlates with that file at
 0.75 of `ATL2`.
