@@ -89,6 +89,18 @@ otherwise, on several video cards. It needs `nasm`, the ROM set and a build
 with automation:
 `python3 tests/video/text_graphics_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# Cut serial wires
+
+`device/serial_cut_smoke.py` checks automation's `serial cut` in a headless
+machine whose boot sector sends and receives on a loopback plug and on the
+automation backend: each of the eight wires cut alone and joined again, a
+mask over a hard reset, and the errors. A second machine checks it on the
+modem: no answer with TD cut, and a call lost when DTR is. It needs `nasm`,
+the ROM set and a build with automation:
+`python3 tests/device/serial_cut_smoke.py --86box build/src/86Box --rompath <roms>`.
+`serial_backend_tests` (`SerialBackend.CutsWires`) checks the same on the
+backend's four functions alone.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run

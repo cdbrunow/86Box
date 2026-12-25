@@ -2433,6 +2433,20 @@ handle_request(char *line)
             resp.len = 0;
             sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"was_connected\":%s}", port, was ? "true" : "false");
         }
+    } else if (!strcmp(argv[0], "serial") && (argc == 4) && !strcmp(argv[1], "cut")) {
+        /* serial cut <port> <mask>: wires cut between the port and its backend */
+        char *end, *mask_end;
+        long  port = strtol(argv[2], &end, 10);
+        long  mask = strtol(argv[3], &mask_end, 0);
+        if ((*end != '\0') || (port < 1) || (port > SERIAL_MAX) || !com_ports[port - 1].enabled) {
+            respond_error("no such port");
+        } else if ((mask_end == argv[3]) || (*mask_end != '\0') || (mask < 0) || (mask > 255)) {
+            respond_error("bad mask");
+        } else {
+            serial_cut_set((int) port - 1, (uint8_t) mask);
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"mask\":%ld}", port, mask);
+        }
     } else if (!strcmp(argv[0], "serial") && (argc >= 3) && (argc <= 5) && !strcmp(argv[1], "read")) {
         cmd_serial_read(argc, argv);
     } else if (!strcmp(argv[0], "serial") && (argc == 4) && !strcmp(argv[1], "write")) {

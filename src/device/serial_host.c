@@ -167,6 +167,37 @@ serial_activity_take(int port, uint64_t *tx_bytes, uint64_t *rx_bytes)
     return atomic_exchange_explicit(&activity[port].latch, 0, memory_order_relaxed);
 }
 
+/* ---- cut wires --------------------------------------------------------- */
+
+static uint8_t cut[SERIAL_MAX]; /* SERIAL_CUT_* */
+
+void
+serial_cut_set(int port, uint8_t mask)
+{
+    serial_endpoint_t *ep;
+
+    if ((port < 0) || (port >= SERIAL_MAX))
+        return;
+
+    cut[port] = mask;
+
+    /* The backend is told of its lines only when they change: tell it again. */
+    ep = com_ports[port].ep;
+    if ((ep != NULL) && (ep->be != NULL) && (ep->store.port != NULL) && (ep->be->control != NULL))
+        ep->be->control(ep->be->priv, ep->store.control);
+}
+
+uint8_t
+serial_cut_get(const serial_endpoint_t *ep)
+{
+    for (int i = 0; i < SERIAL_MAX; i++) {
+        if ((ep != NULL) && (com_ports[i].ep == ep))
+            return cut[i];
+    }
+
+    return 0;
+}
+
 /* ---- COM ports: policy on top of the seam ------------------------------- */
 
 /* Hand the chip the device a COM port is waiting for, when the chip is there.

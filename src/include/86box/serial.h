@@ -95,6 +95,7 @@ typedef struct serial_backend_store_s {
     char_port_t            *port;   /* chardev backend only */
     struct serial_s        *serial; /* device backend only */
     struct serial_device_s *sd;     /* device backend only */
+    uint32_t                control; /* chardev backend only: DTR, RTS and break as the chip has them */
 } serial_backend_store_t;
 
 /* Adapter for a host chardev; the storage belongs to the calling chip. */
@@ -185,6 +186,19 @@ extern int  serial_endpoint_get_line(serial_endpoint_t *ep, uint32_t line);
 #define SERIAL_ACT_RX 0x2
 extern void     serial_activity_count(serial_endpoint_t *ep, uint32_t dir);
 extern uint32_t serial_activity_take(int port, uint64_t *tx_bytes, uint64_t *rx_bytes);
+
+/* Wires cut between a COM port and its host backend, as a breakout box's
+   switches do: a mask per port, which outlives a hard reset. */
+#define SERIAL_CUT_TD  0x01
+#define SERIAL_CUT_RD  0x02
+#define SERIAL_CUT_RTS 0x04
+#define SERIAL_CUT_CTS 0x08
+#define SERIAL_CUT_DTR 0x10
+#define SERIAL_CUT_DSR 0x20
+#define SERIAL_CUT_DCD 0x40
+#define SERIAL_CUT_RI  0x80
+extern void    serial_cut_set(int port, uint8_t mask);
+extern uint8_t serial_cut_get(const serial_endpoint_t *ep);
 
 typedef struct serial_s {
     uint8_t lsr;
