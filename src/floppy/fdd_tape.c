@@ -1335,32 +1335,56 @@ tape_sector_offset(int track, int side, int sector, uint32_t *offset)
     return 1;
 }
 
+/*
+   The controller's current data rate in kbps.
+
+   The bit rate hook hands back a rate *code*, not the rate itself: 0 for
+   500 kbps, 1 for 300 kbps, 2 for 250 kbps, 3 for 1 Mbps and 5 for 2 Mbps.
+   Every clock this drive runs is derived from the rate, so the code has to
+   be turned back into kbps first. Using the code as if it were the rate
+   only happens to work at 500 kbps, where the code is zero: at 1 Mbps it
+   makes a step pulse take a third of a second and a byte nearly three
+   milliseconds, and a host that formats or streams at 1 Mbps times out on
+   its very first command after raising the rate.
+ */
+static int
+tape_data_rate_kbps(void *priv)
+{
+    fdd_drive_t *drv = (fdd_drive_t *) priv;
+
+    if ((drv == NULL) || (drv->ctrl == NULL))
+        return 500;
+
+    switch (drv->ctrl->get_bit_rate(drv->ctrl_priv)) {
+        case 1:
+            return 300;
+        case 2:
+            return 250;
+        case 3:
+            return 1000;
+        case 5:
+            return 2000;
+        default:
+            return 500;
+    }
+}
+
 /* Interval between STEP pulses, from the controller's SPECIFY and data
    rate. QIC-117 hosts program this to TSTEP, nominally 2 ms. The SPECIFY
    step rate is in milliseconds that scale inversely with the data rate, so
-   the interval must divide by the real rate in kbps - the bit rate hook
-   hands back a rate *code* (0 for 500 kbps, 2 for 250 kbps), not the rate
-   itself, which would blow the 250 kbps interval up to a quarter second per
-   step and make a seek take seconds. A slow seek trips the host's own
-   time-out, which then injects extra step pulses that run into the next
-   command's pulse train and corrupt its count. */
+   the interval divides by the real rate in kbps (tape_data_rate_kbps()).
+   A slow seek trips the host's own time-out, which then injects extra step
+   pulses that run into the next command's pulse train and corrupt its
+   count. */
 static int
 tape_step_interval_us(void *priv)
 {
     fdd_drive_t *drv = (fdd_drive_t *) priv;
 
-    int srt;
-    int bit_rate;
-
     if (drv->ctrl == NULL)
         return 2000;
 
-    srt      = drv->xfer.step_rate;
-    bit_rate = drv->ctrl->get_bit_rate(drv->ctrl_priv);
-    if (bit_rate <= 0)
-        bit_rate = 500;
-
-    return ((16 - srt) * 1000000) / bit_rate;
+    return ((16 - drv->xfer.step_rate) * 1000000) / tape_data_rate_kbps(priv);
 }
 
 /*
@@ -1435,7 +1459,8 @@ tape_command_timeout(void *priv)
 /*
    The transfer clock runs at the controller's current data rate, so it
    tracks whatever rate the host has selected: a QIC-40 host formats and
-   reads at 250 kbps (32 us/byte), a QIC-80 one at 500 kbps (16 us/byte).
+   reads at 250 kbps (32 us/byte), a QIC-80 one at 500 kbps (16 us/byte)
+   or, on a controller that can do it, 1 Mbps (8 us/byte).
    Streaming at the wrong rate would over- or under-run the FDC. The step
    timing in tape_step_interval_us() follows the same rate for the same
    reason.
@@ -1443,15 +1468,8 @@ tape_command_timeout(void *priv)
 static uint64_t
 tape_byte_period(void *priv)
 {
-    fdd_drive_t *drv = (fdd_drive_t *) priv;
-
-    int kbps = (drv->ctrl != NULL) ? drv->ctrl->get_bit_rate(drv->ctrl_priv) : 500;
-
-    if (kbps <= 0)
-        kbps = 500;
-
     /* Eight bits to the byte: microseconds per byte = 8000 / kbps. */
-    return (8000ULL * TIMER_USEC) / (uint64_t) kbps;
+    return (8000ULL * TIMER_USEC) / (uint64_t) tape_data_rate_kbps(priv);
 }
 
 /* One sector of tape passes the head every this many microseconds. */
