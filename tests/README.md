@@ -127,6 +127,14 @@ with automation:
 `python3 tests/device/serial_settings_smoke.py --86box build/src/86Box --rompath <roms>`.
 See [the keys](../doc/specifications/serial-port-settings.md).
 
+# Floppy tape data rate
+
+`floppy/tape_rate_smoke.py` checks the QIC-117 floppy tape drive's clocks: at
+500 kbps and at 1 Mbps a guest times the bytes it reads from the tape and its
+step pulses, and the bytes must be the tape's. It needs `nasm`, the ROM set
+and a build with automation:
+`python3 tests/floppy/tape_rate_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
