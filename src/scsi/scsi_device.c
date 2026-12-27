@@ -410,6 +410,11 @@ scsi_bus_update(scsi_bus_t *scsi_bus, int bus)
                         /*If the SCSI phase is Data In or Data Out, allocate the SCSI buffer based on the transfer length of the command*/
                         if (dev->buffer_length && ((dev->phase == SCSI_PHASE_DATA_IN) || (dev->phase == SCSI_PHASE_DATA_OUT))) {
                             p = scsi_device_get_callback(dev);
+                            /* The cards on this bus wait the period for every byte or block
+                               and not once for the command, so a tape's time for the whole
+                               command can't be used here: it goes at the card's speed. */
+                            if (dev->type == SCSI_REMOVABLE_TAPE)
+                                p = -1.0;
                             scsi_bus->period = (p > 0.0) ? ((p / scsi_bus->divider) * scsi_bus->multi) : (((double) dev->buffer_length) * scsi_bus->speed);
                             scsi_device_log("SCSI ID %i: command 0x%02x for p = %lf, update = %lf, len = %i, dmamode = %x\n", scsi_bus->target_id, scsi_bus->command[0], scsi_device_get_callback(dev), scsi_bus->period, dev->buffer_length, scsi_bus->tx_mode);
                         }

@@ -135,6 +135,15 @@ step pulses, and the bytes must be the tape's. It needs `nasm`, the ROM set
 and a build with automation:
 `python3 tests/floppy/tape_rate_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# SCSI and ATAPI tape data rate
+
+`scsi/tape_pace_smoke.py` checks that a tape drive moves data at its type's own
+rate: a guest writes 32 KB records to a tape, reads them back, compares them
+and times both, with the Archive Python on an AHA-1542CF, a BusLogic BT-445S
+and an IDE channel, the Viper 150, and 86Box's own drive, which has no rate. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/scsi/tape_pace_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
