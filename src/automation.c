@@ -1241,8 +1241,11 @@ cmd_hdd_attach(char **argv, const char *path)
 
     strcpy(disk.fn, path);
     path_normalize(disk.fn);
+    if (plat_dir_check(disk.fn)) /* opens like a file here */
+        good = 0;
     for (int i = 0; i < HDD_NUM; i++) {
-        if ((hdd[i].bus_type != HDD_BUS_DISABLED) && !strcmp(hdd[i].fn, disk.fn))
+        /* An unused number may still have a name, if only that is in 86box.cfg. */
+        if ((i != n) && !strcmp(hdd[i].fn, disk.fn))
             good = 0;
     }
     if (!good)

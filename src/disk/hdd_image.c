@@ -1379,6 +1379,14 @@ hdd_image_get_sector_size(uint8_t id)
     return hdd_image_sector_bytes(id);
 }
 
+/* Whether there is an image behind the disk: hdd_image_load() also returns 1
+   when it couldn't open one. */
+int
+hdd_image_is_loaded(uint8_t id)
+{
+    return hdd_images[id].loaded ? 1 : 0;
+}
+
 int
 hdd_image_is_read_only(uint8_t id)
 {

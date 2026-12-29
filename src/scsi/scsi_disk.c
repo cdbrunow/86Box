@@ -2037,9 +2037,14 @@ scsi_disk_close(void)
 int
 scsi_disk_attach(const uint8_t c)
 {
-    if (!scsi_disk_join_bus(c)) {
-        always_log("Hard disk %i: %s could not be opened\n", c + 1, hdd[c].fn);
-        hdd_image_close(c);
+    char fn[sizeof(hdd[c].fn)];
+
+    strcpy(fn, hdd[c].fn); /* a failed load may clear it */
+
+    /* hdd_image_load() lets a machine start with a disk that has no image. */
+    if (!scsi_disk_join_bus(c) || !hdd_image_is_loaded(c)) {
+        always_log("Hard disk %i: %s could not be opened\n", c + 1, fn);
+        scsi_disk_close_one(c);
         memset(&hdd[c], 0, sizeof(hard_disk_t));
         return 0;
     }

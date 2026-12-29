@@ -215,6 +215,8 @@ def run_errors(g, workdir, small, large, first_path, report):
     empty_vhd = os.path.join(workdir, "bad.vhd")
     with open(empty_vhd, "wb") as f:
         f.write(bytes(4096) + b"conectix" + bytes(504))
+    dotted = "./" + os.path.relpath(small + ".copy")  # 86Box takes no name that starts with a dot
+    shutil.copy(small, small + ".copy")
     wrong = []
     for line, want in (
             ("hdd", usage), ("hdd attach", usage), ("hdd detach", usage), ("hdd eject 1", usage),
@@ -229,6 +231,8 @@ def run_errors(g, workdir, small, large, first_path, report):
             ("hdd attach 3 0:02 32,8,64 " + absent, unloadable),
             ("hdd attach 3 0:02 32,16,64 " + large, unloadable),
             ("hdd attach 3 0:02 32,8,64 " + empty_vhd, unloadable),
+            ("hdd attach 3 0:02 32,8,64 " + workdir, unloadable),
+            ("hdd attach 3 0:02 32,8,64 " + dotted, unloadable),
             ("hdd detach 3", "no such hard disk"), ("hdd detach x", "no such hard disk"),
             ("hdd detach 4", "not a SCSI disk")):
         got = g.m.request(line)

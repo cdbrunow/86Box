@@ -272,8 +272,8 @@ disks on bus `scsi` and no others.
   the bus of a SCSI card (`0:03` as in `hdd_01_scsi_location`). The geometry is
   `hdd_01_parameters`' first three numbers and `<sound>` a profile as
   `hdd_01_audio`, `none` without it. The image must exist; it isn't made. The
-  path is the rest of the line. The bus isn't checked for the card's own ID,
-  which is usually 7.
+  path is the rest of the line; a folder, or a name that starts with a dot, is
+  refused. The bus isn't checked for the card's own ID, which is usually 7.
 - The disk is on its bus when the answer comes. As from a real disk that was
   just powered, its first command but INQUIRY gets a unit attention (sense 6h,
   29h "power on, reset or bus device reset occurred"); REQUEST SENSE is told
