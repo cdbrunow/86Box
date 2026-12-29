@@ -99,3 +99,16 @@ if(BUILD_TESTING AND NOT WIN32)
     include(GoogleTest)
     gtest_discover_tests(char_pipe_tests)
 endif()
+
+if(BUILD_TESTING)
+    add_executable(mca_serial_tests
+        mca_serial_test.c
+        ../../src/mca.c
+    )
+    target_include_directories(mca_serial_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/src/cpu
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    add_test(NAME mca_serial COMMAND mca_serial_tests)
+endif()

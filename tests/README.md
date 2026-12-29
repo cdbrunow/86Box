@@ -127,6 +127,20 @@ with automation:
 `python3 tests/device/serial_settings_smoke.py --86box build/src/86Box --rompath <roms>`.
 See [the keys](../doc/specifications/serial-port-settings.md).
 
+# Micro Channel serial cards
+
+`device/mca_serial_test.c` (target `mca_serial_tests`, test `mca_serial`) checks
+the register of IBM's Dual Async Adapter/A and Internal Modem/A on the real
+`mca.c`: each port as each of Serial 1 to 8, the enable bit, a reset, and which
+COM ports the cards take.
+`device/mca_serial_smoke.py` checks the cards in a PS/2 Model 55 SX and a Model
+80, set up as IBM's Reference Diskette would (`machine/ps2_setup.py`): a boot
+sector finds the ports, loops a byte through them and has them interrupt at once
+on IRQ 3; the modem card answers `ATZ` and a call. It needs `nasm`, the ROM set
+and a build with automation:
+`python3 tests/device/mca_serial_smoke.py --86box build/src/86Box --rompath <roms>`.
+See [the cards](../doc/specifications/mca-serial-cards.md).
+
 # Floppy tape data rate
 
 `floppy/tape_rate_smoke.py` checks the QIC-117 floppy tape drive's clocks: at
@@ -143,6 +157,16 @@ and times both, with the Archive Python on an AHA-1542CF, a BusLogic BT-445S
 and an IDE channel, the Viper 150, and 86Box's own drive, which has no rate. It
 needs `nasm`, the ROM set and a build with automation:
 `python3 tests/scsi/tape_pace_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# SCSI hard disks in and out
+
+`scsi/hdd_attach_smoke.py` checks automation's `hdd attach` and `hdd detach`: a
+guest works an AHA-1542CF, an AHA-1640 and IBM's PS/2 SCSI card by their
+registers while disks come and go, one of them 200 times while it is read, and
+sees a unit attention, the disk's data and an ID that nothing answers; `busy`,
+the errors, a hard reset, the drive's sound and `86box.cfg` are checked too. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/scsi/hdd_attach_smoke.py --86box build/src/86Box --rompath <roms>`.
 
 # PC Cards from automation
 
