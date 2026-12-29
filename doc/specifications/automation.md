@@ -119,6 +119,7 @@ startup), `frames` (frames rendered) and `held`.
 | `rdisk load <drive> <path>` / `rdisk eject <drive>` | Change removable disk media. A folder or an archive is mounted as a FAT12, FAT16 or FAT32 disk, on the drive's default medium or the smallest one it fits; `wp://` before the path write-protects it. If no medium holds everything, the largest one gets what fits, and the reply has `left_out` as for `fdd load`. |
 | `mo load <drive> <path>` / `mo eject <drive>` | Change magneto-optical media. A folder or an archive is mounted as a FAT disk without a partition table, in the medium's sector size, on the drive's default medium or the smallest one it fits; MiniDiscs can't take one. `wp://` and `left_out` are as for `rdisk load`. |
 | `net connect <card> [on\|off]` | Plug or pull the network cable of card `<card>` (0 = `net_01_card`), as the network menu's "Connected" does; with no argument, a query. Reply has `card` and `connected`. See [Network cable](#network-cable). |
+| `pccard insert <a\|b> <card> [<mac>]` / `pccard remove <a\|b>` | Put a PC Card into a socket, or take it out, while the machine runs. `<card>` is its internal name (`3c589d`, `te100pc16`, `apa1460`), `<mac>` a network card's three bytes as `86box.cfg` has them (`12:34:56`). Reply has `socket`, `card` (what was asked for, `none` for `remove`) and `ms`. See [PC Cards](#pc-cards). |
 | `usb ports` | The USB ports, as `ports`: each one's `port` label (`1`, `2`... on the controllers, `1.2` on a hub), `state` (`empty`, `flash`, `device` or `off`), and for a flash drive its `image`, `wp` and `online` (the host can reach it), for any other device its `device` name. |
 | `usb plug <port> <path>` / `usb unplug <port>` | Plug a USB flash drive into a port, or pull it out. The path is a raw disk image, or a folder or an archive, which is built as a partitioned FAT disk of the default 256 MB or the smallest of 16 MB to 32 GB it fits; `wp://` and `left_out` are as for `rdisk load`. The drive goes in once the emulation has caught up, as when plugged from the menu: check with `usb ports`. |
 | `media put <name> <bytes>`, then the bytes | Receive a file from the client, for a client on another machine: the line is followed on the connection by exactly `<bytes>` raw bytes, saved as `automation-media/<name>` in the VM directory (created if needed), replacing a file of that name once all of it has arrived. `<name>` must stay in that folder: no `/`, `\` or `:`, and not `.` or `..`; any other name the OS refuses gets its error. Reply has `path`, to use with `fdd load` or `cd load`, and `bytes`. The machine runs on (or stays held) while the bytes arrive. If the name is bad or the file can't be written, the bytes are still read, and the reply is an error with the OS's reason; if `<bytes>` isn't a number, the connection is closed, since what follows can't be told from the next request. See [Media from a client](#media-from-a-client). |
@@ -210,6 +211,14 @@ enough to poll at frame rate (30 Hz or so), held or paused:
   while it is showing isn't a new one, and a card with more than one port
   (the PCjr's) gives the first one's codes.
 
+- `pccard` is there when the machine has the PC Card controller (`[PCMCIA]
+  controller = 1`), one entry per socket:
+  `{"socket":"a","card":"3c589d","powered":true,"read":false,"write":false}`.
+  `card` is what is in the socket now, `none` also in the pause between two
+  cards; `powered`, whether the guest has given it power. `read` and `write`
+  are a network card's, received and sent since the last `panel`, as above and
+  false while its cable is out; other cards' are always false.
+
 `panel` only reads; like every request it is answered between quanta, so a
 reply takes about a millisecond.
 
@@ -237,7 +246,8 @@ disabled.
 `net connect <card> off` pulls the cable of a network card and `on` plugs it
 back in, the same as unchecking and checking "Connected" in the card's
 status bar menu: the status bar icon, the menu and `panel` agree whichever
-was used. `<card>` is the card's number from 0 (`net_01_card` is 0); it
+was used. `<card>` is the card's number from 0 (`net_01_card` is 0), or 4 and
+5 for the network card in PC Card socket A and B, there or on its way in; it
 fails with `no such network card` if that card isn't configured.
 
 - While unplugged, no frames go in either direction, for every card model.
@@ -251,6 +261,33 @@ fails with `no such network card` if that card isn't configured.
   configuration (the menu does). The state goes into `net_01_link` the next
   time the configuration is saved for another reason; until then a VM
   started again comes up as its configuration says, normally plugged in.
+
+## PC Cards
+
+`pccard insert` and `pccard remove` do what the PC Card status bar menu does,
+on a machine with the PC Card controller (`[PCMCIA] controller = 1`).
+
+- The answer comes at once. The card goes in, or out, within 10 ms of emulated
+  time, with the card detect change that a guest's socket services wait for.
+  With another card in the socket that one comes out first, and the socket is
+  empty for 2 s of emulated time before the new one goes in; `panel` shows
+  `none` until then.
+- Asking for the card that is already there does nothing. With another `<mac>`
+  it goes out and comes back with it, after the same 2 s. Without `<mac>` a
+  card has the address in its section (`#1` for socket A, `#2` for B).
+- A card asked for while another is on its way in takes its place.
+- A socket's network link is `socket_X_net_type` (`none`, `slirp`, `pcap` or,
+  in a build with VDE, `vde`) with `socket_X_net_host`, the `pcap` interface or
+  the VDE switch's directory. Each network card put in the socket joins it. With
+  `vde` both keys may be there for an empty socket. Where VDE is missing `vde`
+  is no link, never SLiRP, and the log says so.
+- A SCSI card has the drives that `86box.cfg` puts on its socket's bus, each
+  time it goes in (`src/pcmcia/pcmcia.c`).
+- Errors: `no PC Card controller`, `no such socket`, `no such PC Card`, `that
+  card needs an image` (`compactflash`), and `usage: ...`, also for a `<mac>`
+  that isn't three bytes or that is given for a card without one.
+- Like the other media commands, it doesn't save the configuration. A hard
+  reset keeps the cards that were asked for last.
 
 ## With the VNC renderer
 

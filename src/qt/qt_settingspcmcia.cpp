@@ -100,6 +100,9 @@ SettingsPcmcia::SettingsPcmcia(QWidget *parent)
         k.netType->addItem("SLiRP", NET_TYPE_SLIRP);
         if (network_ndev > 1)
             k.netType->addItem("PCap", NET_TYPE_PCAP);
+        /* Set in 86box.cfg only; listed so that OK keeps it. */
+        if (pcmcia_net_type[s] == NET_TYPE_VDE)
+            k.netType->addItem("VDE", NET_TYPE_VDE);
         int ti = k.netType->findData(pcmcia_net_type[s]);
         k.netType->setCurrentIndex((ti >= 0) ? ti : k.netType->findData(NET_TYPE_SLIRP));
         form->addRow(k.netLabel, k.netType);

@@ -10,8 +10,9 @@
  *               [PCMCIA]
  *               controller = 1
  *               socket_a = te100pc16          card internal names
- *               socket_a_net_type = slirp     none, slirp or pcap
- *               socket_a_net_host = ...       the pcap host interface
+ *               socket_a_net_type = slirp     none, slirp, pcap or vde
+ *               socket_a_net_host = ...       the pcap host interface, or
+ *                                             the VDE switch's directory
  *               socket_b = compactflash
  *               socket_b_cf_image = ...      raw CompactFlash image
  *               socket_b_cf_wp = 1           optional write protection
@@ -38,6 +39,7 @@
  *             with its socket's device context (instance socket + 1, so its
  *             own settings), inside the "PC Card slots" device, which closes
  *             them all at a hard reset.  A request from the UI thread is
+ *             (or automation's pccard command) is
  *             carried out on the emulation thread by the controller's poll,
  *             and the socket sees the card come or go (pcic_pd6722.c).  One
  *             card for another is two events, as by hand: the old card out,
@@ -291,7 +293,13 @@ pcmcia_slots_active(void)
     return slots_running;
 }
 
-/* From the UI: put a card of this type (0: none) into socket s.  The setting
+int
+pcmcia_socket_card(int s)
+{
+    return ((s < 0) || (s >= PCMCIA_SOCKETS)) ? 0 : live_type[s];
+}
+
+/* From the UI or automation: put a card of this type (0: none) into socket s.  The setting
    follows, so the card is there after a restart too. */
 void
 pcmcia_request_card(int s, int type)
@@ -308,7 +316,7 @@ pcmcia_request_card(int s, int type)
     thread_release_mutex(slots_mutex);
 }
 
-/* From the UI: the card in socket s with new settings (its own, or its
+/* From the UI or automation: the card in socket s with new settings (its own, or its
    network link) -- taken out and put back, so it comes up with them, as a
    card taken out and put in again by hand.  An empty socket: nothing. */
 void

@@ -86,6 +86,7 @@ typedef int sock_t;
 #include <86box/mouse.h>
 #include <86box/path.h>
 #include <86box/pci.h>
+#include <86box/pcmcia.h>
 #include <86box/plat.h>
 #include <86box/postcard.h>
 #include <86box/thread.h>
@@ -1031,7 +1032,123 @@ cmd_panel(void)
         }
         sb_printf(&resp, "]");
     }
+
+    if (pcmcia_slots_active()) {
+        sb_printf(&resp, ",\"pccard\":[");
+        for (int s = 0; s < PCMCIA_SOCKETS; s++) {
+            const int      card = pcmcia_socket_card(s);
+            const int      net  = NET_CARD_MAX + s;
+            const uint32_t st   = indicator_get(IND_NETWORK, net);
+            uint32_t       acc  = indicator_take_automation(IND_NETWORK, net, IND_ACCESS);
+
+            if (!pcmcia_card_is_network(card) || (st & IND_EMPTY))
+                acc = 0;
+            sb_printf(&resp, "%s{\"socket\":\"%c\",\"card\":", s ? "," : "", 'a' + s);
+            sb_json_string(&resp, pcmcia_card_get_internal_name(card));
+            sb_printf(&resp, ",\"powered\":%s,\"read\":%s,\"write\":%s}", pcmcia_socket_powered(s) ? "true" : "false",
+                      (acc & IND_READ) ? "true" : "false", (acc & IND_WRITE) ? "true" : "false");
+        }
+        sb_printf(&resp, "]");
+    }
     sb_printf(&resp, "}");
+}
+
+/* Whether <card> of `net connect` is there: a card of the Network settings, or,
+   after those, the network card a PC Card socket has or is about to have. */
+static int
+net_card_exists(long id)
+{
+    if ((id < 0) || (id >= NET_CONF_MAX))
+        return 0;
+    if (id >= NET_CARD_MAX)
+        return pcmcia_slots_active() && pcmcia_card_is_network(pcmcia_card_type[id - NET_CARD_MAX]);
+    return net_cards_conf[id].device_num != 0;
+}
+
+/* Three bytes as 86box.cfg has a card's mac, "12:34:56"; -1 if it isn't that. */
+static int
+parse_mac(const char *s)
+{
+    int mac = 0;
+
+    if (strlen(s) != 8)
+        return -1;
+    for (int i = 0; i < 8; i++) {
+        const char c = s[i];
+
+        if ((i % 3) == 2) {
+            if (c != ':')
+                return -1;
+        } else if ((c >= '0') && (c <= '9'))
+            mac = (mac << 4) | (c - '0');
+        else if (((c | 0x20) >= 'a') && ((c | 0x20) <= 'f'))
+            mac = (mac << 4) | ((c | 0x20) - 'a' + 10);
+        else
+            return -1;
+    }
+    return mac;
+}
+
+/* pccard insert <a|b> <card> [<mac>] | pccard remove <a|b>: what the PC Card
+   status bar menu does. The controller's poll carries it out (pcmcia.c); panel
+   says what is in a socket. */
+static void
+cmd_pccard(int argc, char **argv)
+{
+    const int insert = (argc >= 2) && !strcmp(argv[1], "insert");
+    int       type   = 0;
+    int       mac    = -1;
+    int       s;
+
+    if (!(insert && ((argc == 4) || (argc == 5))) && !((argc == 3) && !strcmp(argv[1], "remove"))) {
+        respond_error("usage: pccard insert <a|b> <card> [<mac>] | pccard remove <a|b>");
+        return;
+    }
+    if (!pcmcia_slots_active()) {
+        respond_error("no PC Card controller");
+        return;
+    }
+    s = argv[2][0] - 'a';
+    if ((s < 0) || (s >= PCMCIA_SOCKETS) || (argv[2][1] != '\0')) {
+        respond_error("no such socket");
+        return;
+    }
+
+    if (insert) {
+        type = pcmcia_card_get_from_internal_name(argv[3]);
+        if (type == 0) {
+            respond_error("no such PC Card");
+            return;
+        }
+        if (pcmcia_card_is_cf(type)) {
+            respond_error("that card needs an image");
+            return;
+        }
+        if (argc == 5) {
+            mac = parse_mac(argv[4]);
+            if ((mac < 0) || !pcmcia_card_is_network(type)) {
+                respond_error("usage: pccard insert <a|b> <card> [<mac>], <mac> a network card's three bytes, 12:34:56");
+                return;
+            }
+        }
+    }
+
+    pcmcia_request_card(s, type);
+    if (mac >= 0) {
+        /* The card reads it as it goes in: one that is in already goes out
+           and in again. */
+        device_context_inst(pcmcia_card_get_device(type), s + 1);
+        if (device_get_config_mac("mac", -1) != mac) {
+            device_set_config_mac("mac", mac);
+            pcmcia_request_reinsert(s);
+        }
+        device_context_restore();
+    }
+
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"socket\":\"%c\",\"card\":", 'a' + s);
+    sb_json_string(&resp, pcmcia_card_get_internal_name(type));
+    sb_printf(&resp, ",\"ms\":%llu}", (unsigned long long) emu_ms);
 }
 
 void
@@ -2864,7 +2981,7 @@ handle_request(char *line)
         /* net connect <card> [on|off]: the cable, as the network menu's "Connected" */
         char *end;
         long  id = strtol(argv[2], &end, 10);
-        if ((*end != '\0') || (id < 0) || (id >= NET_CONF_MAX) || (net_cards_conf[id].device_num == 0)) {
+        if ((*end != '\0') || !net_card_exists(id)) {
             respond_error("no such network card");
         } else if ((argc == 4) && strcmp(argv[3], "on") && strcmp(argv[3], "off")) {
             respond_error("usage: net connect <card> [on|off]");
@@ -2875,6 +2992,8 @@ handle_request(char *line)
             sb_printf(&resp, "{\"ok\":true,\"card\":%ld,\"connected\":%s}", id,
                       network_is_connected((int) id) ? "true" : "false");
         }
+    } else if (!strcmp(argv[0], "pccard")) {
+        cmd_pccard(argc, argv);
     } else if (!strcmp(argv[0], "cd") && (argc >= 3)) {
         /* cd load <drive> <path> | cd eject <drive> */
         int id = atoi(argv[2]);

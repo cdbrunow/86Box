@@ -3082,6 +3082,11 @@ load_other_peripherals(void)
             sprintf(key, "socket_%c_net_type", 'a' + s);
             const char *t      = ini_section_get_string(pc, key, "slirp");
             pcmcia_net_type[s] = !strcmp(t, "pcap") ? NET_TYPE_PCAP : (!strcmp(t, "none") ? NET_TYPE_NONE : NET_TYPE_SLIRP);
+            if (!strcmp(t, "vde")) {
+                pcmcia_net_type[s] = network_devmap.has_vde ? NET_TYPE_VDE : NET_TYPE_NONE;
+                if (!network_devmap.has_vde)
+                    pclog("PCMCIA: %s = vde, but there is no VDE here: no link\n", key);
+            }
             sprintf(key, "socket_%c_net_host", 'a' + s);
             snprintf(pcmcia_net_host[s], sizeof(pcmcia_net_host[s]), "%s", ini_section_get_string(pc, key, ""));
             sprintf(key, "socket_%c_cf_wp", 'a' + s);
@@ -4828,12 +4833,22 @@ save_other_peripherals(void)
                 ini_section_set_string(pc, key, (char *) pcmcia_card_get_internal_name(pcmcia_card_type[s]));
             else
                 ini_section_delete_var(pc, key);
-            if (pcmcia_card_is_network(pcmcia_card_type[s])) {
-                ini_section_set_string(pc, key_type, (pcmcia_net_type[s] == NET_TYPE_PCAP) ? "pcap" :
-                                                     ((pcmcia_net_type[s] == NET_TYPE_NONE) ? "none" : "slirp"));
-                if ((pcmcia_net_type[s] == NET_TYPE_PCAP) && pcmcia_net_host[s][0])
+            if (pcmcia_net_type[s] == NET_TYPE_VDE) {
+                /* The socket's switch, whatever is in it: automation puts
+                   cards in later. */
+                ini_section_set_string(pc, key_type, "vde");
+                if (pcmcia_net_host[s][0])
                     ini_section_set_string(pc, key_host, pcmcia_net_host[s]);
                 else
+                    ini_section_delete_var(pc, key_host);
+            }
+            if (pcmcia_card_is_network(pcmcia_card_type[s])) {
+                if (pcmcia_net_type[s] != NET_TYPE_VDE)
+                    ini_section_set_string(pc, key_type, (pcmcia_net_type[s] == NET_TYPE_PCAP) ? "pcap" :
+                                                         ((pcmcia_net_type[s] == NET_TYPE_NONE) ? "none" : "slirp"));
+                if ((pcmcia_net_type[s] == NET_TYPE_PCAP) && pcmcia_net_host[s][0])
+                    ini_section_set_string(pc, key_host, pcmcia_net_host[s]);
+                else if (pcmcia_net_type[s] != NET_TYPE_VDE)
                     ini_section_delete_var(pc, key_host);
                 if (link == (NET_LINK_10_HD | NET_LINK_10_FD | NET_LINK_100_HD | NET_LINK_100_FD |
                              NET_LINK_1000_HD | NET_LINK_1000_FD))
@@ -4841,8 +4856,10 @@ save_other_peripherals(void)
                 else
                     ini_section_set_int(pc, key_link, link);
             } else {
-                ini_section_delete_var(pc, key_type);
-                ini_section_delete_var(pc, key_host);
+                if (pcmcia_net_type[s] != NET_TYPE_VDE) {
+                    ini_section_delete_var(pc, key_type);
+                    ini_section_delete_var(pc, key_host);
+                }
                 ini_section_delete_var(pc, key_link);
             }
             char fn[MAX_IMAGE_PATH_LEN];
