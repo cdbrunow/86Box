@@ -25,6 +25,8 @@ socket's status, a card's name in its attribute memory, its station address.
     errors  each one, on this machine and on one with no controller
     config  86box.cfg still has `vde` and its switch for both sockets, and no
             card in them
+    novde   (another machine, which finds no libvdeplug) a card on `vde` has no
+            link, SLiRP's neither, and the log says so
 
 How to run
 ----------
@@ -217,9 +219,11 @@ class Guest:
 
 
 def pcmcia(switch):
-    lines = ["[PCMCIA]", "controller = 1"]
+    """The sockets' section. 86Box writes keys with spaces around the `=`; here
+    there are none, so that the config case fails if it never wrote the file."""
+    lines = ["[PCMCIA]", "controller=1"]
     for s in "ab":
-        lines += ["socket_%s_net_type = vde" % s, "socket_%s_net_host = %s" % (s, switch)]
+        lines += ["socket_%s_net_type=vde" % s, "socket_%s_net_host=%s" % (s, switch)]
     return lines + [""]
 
 
@@ -425,6 +429,28 @@ def main():
                    for s in "ab")
         report("config", kept and "socket_a = " not in cfg and "socket_b = " not in cfg,
                "both sockets' switches %s" % ("kept" if kept else "lost"))
+
+        # A libvdeplug.so that can't be loaded, before the real one.
+        lib = os.path.join(workdir, "lib")
+        os.mkdir(lib)
+        with open(os.path.join(lib, "libvdeplug.so"), "w") as f:
+            f.write("not a library")
+        path = os.environ.get("LD_LIBRARY_PATH")
+        os.environ["LD_LIBRARY_PATH"] = lib + (":" + path if path else "")
+        try:
+            novde = machine("novde", floppy, pcmcia(switch)[:-1] + ["socket_a=3c589d", ""])
+        finally:
+            if path is None:
+                del os.environ["LD_LIBRARY_PATH"]
+            else:
+                os.environ["LD_LIBRARY_PATH"] = path
+        boot(novde, BANNER)
+        linked = novde.request("net connect 4")
+        with open(novde.log_path, errors="replace") as f:
+            said = "socket_a_net_type is vde, but there is no VDE here" in f.read()
+        report("novde", linked.get("connected") is False and said,
+               "%s; %s" % ("no link" if linked.get("connected") is False else linked,
+                           "the log says so" if said else "nothing in the log"))
 
         print("%d case(s) failed: %s" % (len(failed), ", ".join(failed)) if failed else "all cases passed")
         return 1 if failed else 0
