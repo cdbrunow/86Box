@@ -144,6 +144,16 @@ and an IDE channel, the Viper 150, and 86Box's own drive, which has no rate. It
 needs `nasm`, the ROM set and a build with automation:
 `python3 tests/scsi/tape_pace_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# PC Cards from automation
+
+`pcmcia/pccard_smoke.py` checks automation's `pccard` and a socket's `vde`: a
+guest sees cards come, go and change places while it runs, a 3C589D passes a
+frame each way over a `vde_switch` to a second machine, a tape drive answers on
+an APA-1460 before and after it was out, and `panel`, `net connect` and
+`reset hard` agree. It needs `nasm`, `vde_switch`, the ROM set and a build with
+automation and VDE:
+`python3 tests/pcmcia/pccard_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Modem listen address and dial-out allow list
 
 Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run

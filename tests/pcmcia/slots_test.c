@@ -135,6 +135,7 @@ main(void)
     pcmcia_request_reinsert(0);
     poll(1);
     CHECK((live[0] == 0) && (closed[0] == 1), "reinsert: the card is out first");
+    CHECK((pcmcia_socket_card(0) == 0) && (pcmcia_card_type[0] == 1), "and the socket is said to be empty, the card asked for kept");
     poll(SWAP_POLLS - 2);
     CHECK(live[0] == 0, "reinsert: the socket is seen empty for a while");
     poll(1);
@@ -153,6 +154,7 @@ main(void)
     poll(1);
     CHECK((live[1] == 2) && (opened[1] == 1), "a card into an empty socket goes in at once");
     CHECK(pcmcia_card_type[1] == 2, "and the setting follows");
+    CHECK((pcmcia_socket_card(1) == 2) && (pcmcia_socket_card(2) == 0), "and the socket is said to have it");
 
     /* Another card for it: out, then the new one in. */
     pcmcia_request_card(1, 1);
