@@ -38,9 +38,9 @@
  *             one hard reset to the next -- but are made and closed here, each
  *             with its socket's device context (instance socket + 1, so its
  *             own settings), inside the "PC Card slots" device, which closes
- *             them all at a hard reset.  A request from the UI thread is
- *             (or automation's pccard command) is
- *             carried out on the emulation thread by the controller's poll,
+ *             them all at a hard reset.  A request from the UI thread, or from
+ *             automation's pccard command, is carried out on the emulation
+ *             thread by the controller's poll,
  *             and the socket sees the card come or go (pcic_pd6722.c).  One
  *             card for another is two events, as by hand: the old card out,
  *             the socket empty for SWAP_POLLS, then the new one in.  Both at

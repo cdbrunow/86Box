@@ -280,7 +280,9 @@ on a machine with the PC Card controller (`[PCMCIA] controller = 1`).
   in a build with VDE, `vde`) with `socket_X_net_host`, the `pcap` interface or
   the VDE switch's directory. Each network card put in the socket joins it. With
   `vde` both keys may be there for an empty socket. Where VDE is missing `vde`
-  is no link, never SLiRP, and the log says so.
+  is no link, never SLiRP, and the log says so. A switch that isn't there
+  when a card goes in leaves the socket with no link until 86Box starts again,
+  as for the other network cards.
 - A SCSI card has the drives that `86box.cfg` puts on its socket's bus, each
   time it goes in (`src/pcmcia/pcmcia.c`).
 - Errors: `no PC Card controller`, `no such socket`, `no such PC Card`, `that

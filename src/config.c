@@ -3085,7 +3085,7 @@ load_other_peripherals(void)
             if (!strcmp(t, "vde")) {
                 pcmcia_net_type[s] = network_devmap.has_vde ? NET_TYPE_VDE : NET_TYPE_NONE;
                 if (!network_devmap.has_vde)
-                    pclog("PCMCIA: %s = vde, but there is no VDE here: no link\n", key);
+                    always_log("Config: %s is vde, but there is no VDE here: no link\n", key);
             }
             sprintf(key, "socket_%c_net_host", 'a' + s);
             snprintf(pcmcia_net_host[s], sizeof(pcmcia_net_host[s]), "%s", ini_section_get_string(pc, key, ""));
