@@ -141,6 +141,15 @@ and a build with automation:
 `python3 tests/device/mca_serial_smoke.py --86box build/src/86Box --rompath <roms>`.
 See [the cards](../doc/specifications/mca-serial-cards.md).
 
+# A flash BIOS chip's file
+
+`mem/flash_save_smoke.py` checks that what a guest writes to an Intel or SST
+flash chip is in `nvr/<machine>.bin` 2 s of emulated time later: an IBM PC 350
+that is killed after its first start doesn't open its set-up at the next, a
+byte programmed is in a new file put in the old one's place, and a chip that
+nobody writes has none. It needs the ROM set and a build with automation:
+`python3 tests/mem/flash_save_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Floppy tape data rate
 
 `floppy/tape_rate_smoke.py` checks the QIC-117 floppy tape drive's clocks: at
