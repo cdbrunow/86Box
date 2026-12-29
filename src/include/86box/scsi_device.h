@@ -278,6 +278,7 @@
 #define ASC_INV_FIELD_IN_PARAMETER_LIST        0x26
 #define ASC_WRITE_PROTECTED                    0x27
 #define ASC_MEDIUM_MAY_HAVE_CHANGED            0x28
+#define ASC_POWER_ON_RESET                     0x29
 #define ASC_CAPACITY_DATA_CHANGED              0x2a
 #define ASC_INCOMPATIBLE_FORMAT                0x30
 #define ASC_MEDIUM_NOT_PRESENT                 0x3a
@@ -490,6 +491,9 @@ typedef struct scsi_device_t {
     void               (*reset)(scsi_common_t *sc);
     uint8_t            (*phase_data_out)(scsi_common_t *sc);
     void               (*command_stop)(scsi_common_t *sc);
+
+    uint8_t            in_data; /* A command's data hasn't moved yet. */
+    uint8_t            leaving; /* Being taken out: no new command starts. */
 } scsi_device_t;
 
 typedef struct scsi_bus_t {
@@ -549,6 +553,7 @@ extern void     scsi_device_request_sense(scsi_device_t *dev, uint8_t *buffer,
                                           uint8_t alloc_length);
 extern void     scsi_device_reset(scsi_device_t *dev);
 extern int      scsi_device_present(scsi_device_t *dev);
+extern int      scsi_device_in_use(scsi_device_t *dev);
 extern int      scsi_device_valid(scsi_device_t *dev);
 extern int      scsi_device_cdb_length(scsi_device_t *dev);
 extern void     scsi_device_command_phase0(scsi_device_t *dev, uint8_t *cdb);

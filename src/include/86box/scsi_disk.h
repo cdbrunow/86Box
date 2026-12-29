@@ -65,4 +65,9 @@ extern void scsi_disk_reset(scsi_common_t *sc);
 extern void scsi_disk_hard_reset(void);
 extern void scsi_disk_close(void);
 
+/* A disk in and out of a machine that runs; on the emulation thread. */
+extern int  scsi_disk_attach(uint8_t c);
+extern int  scsi_disk_detach(uint8_t c);
+extern void scsi_disk_detach_cancel(uint8_t c);
+
 #endif /*SCSI_DISK_H*/

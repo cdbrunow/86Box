@@ -614,6 +614,50 @@ hdd_audio_spindown_drive(int hdd_index)
         thread_release_mutex(hdd_audio_mutex);
 }
 
+/* A drive that was just put in spins up. It takes the state of one that is gone,
+   if there is one: what was left of its spin-down ends. */
+void
+hdd_audio_attach_drive(int hdd_index)
+{
+    hdd_audio_drive_state_t *state = hdd_audio_find_drive_state(hdd_index);
+    const int                added = (state == NULL);
+
+    if ((hdd[hdd_index].audio_profile == 0) || (hdd_audio_mutex == NULL))
+        return;
+
+    for (int i = 0; (state == NULL) && (i < active_drive_count); i++) {
+        if (hdd[drive_states[i].hdd_index].bus_type == HDD_BUS_DISABLED)
+            state = &drive_states[i];
+    }
+    if (state == NULL) {
+        if (active_drive_count >= HDD_AUDIO_MAX_DRIVES)
+            return;
+        state = &drive_states[active_drive_count];
+    }
+
+    hdd_audio_load_profile_samples(hdd[hdd_index].audio_profile);
+
+    thread_wait_mutex(hdd_audio_mutex);
+    memset(state, 0, sizeof(hdd_audio_drive_state_t));
+    state->hdd_index  = hdd_index;
+    state->profile_id = hdd[hdd_index].audio_profile;
+    for (int v = 0; v < HDD_MAX_SEEK_VOICES_PER_HDD; v++) {
+        state->seek_voices[v].volume     = 1.0f;
+        state->seek_voices[v].profile_id = state->profile_id;
+    }
+    state->spindle_state = HDD_SPINDLE_STARTING;
+    if (added && (state == &drive_states[active_drive_count]))
+        active_drive_count++;
+    thread_release_mutex(hdd_audio_mutex);
+}
+
+/* A drive that is taken out runs down, by its profile's stop sound. */
+void
+hdd_audio_detach_drive(int hdd_index)
+{
+    hdd_audio_spindown_drive(hdd_index);
+}
+
 /* Legacy functions for backward compatibility - operate on all drives */
 void
 hdd_audio_spinup(void)

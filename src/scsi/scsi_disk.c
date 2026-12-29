@@ -31,6 +31,7 @@
 #include <86box/plat.h>
 #include <86box/ui.h>
 #include <86box/hdd.h>
+#include <86box/hdd_audio.h>
 #include <86box/scsi_disk.h>
 #include <86box/version.h>
 
@@ -699,6 +700,16 @@ scsi_disk_read_error(scsi_disk_t *dev)
     scsi_disk_cmd_error(dev);
 }
 
+/* "Power on, reset or bus device reset occurred." */
+static void
+scsi_disk_unit_attention(scsi_disk_t *dev)
+{
+    scsi_disk_sense_key = SENSE_UNIT_ATTENTION;
+    scsi_disk_asc       = ASC_POWER_ON_RESET;
+    scsi_disk_ascq      = 0;
+    scsi_disk_info      = 0;
+}
+
 static void
 scsi_disk_invalid_lun(scsi_disk_t *dev, const uint8_t lun)
 {
@@ -873,6 +884,14 @@ scsi_disk_pre_execution_check(scsi_disk_t *dev, const uint8_t *cdb)
     if (cdb[0] != GPCMD_REQUEST_SENSE)
         scsi_disk_sense_clear(dev, cdb[0]);
 
+    /* A disk that was put in while the machine runs says so once. */
+    if (dev->unit_attention && (cdb[0] != GPCMD_REQUEST_SENSE) && (cdb[0] != GPCMD_INQUIRY)) {
+        dev->unit_attention = 0;
+        scsi_disk_unit_attention(dev);
+        scsi_disk_cmd_error(dev);
+        return 0;
+    }
+
     scsi_disk_log(dev->log, "Continuing with command %02X\n", cdb[0]);
 
     return 1;
@@ -916,6 +935,11 @@ void
 scsi_disk_request_sense(scsi_disk_t *dev, uint8_t *buffer,
                         const uint8_t alloc_length, const int desc)
 {
+    if (dev->unit_attention) {
+        dev->unit_attention = 0;
+        scsi_disk_unit_attention(dev);
+    }
+
     /* Will return 18 bytes of 0. */
     if (alloc_length != 0) {
         memset(buffer, 0, alloc_length);
@@ -1810,6 +1834,83 @@ scsi_disk_identify(const ide_t *ide, const int ide_has_dma)
     }
 }
 
+/* Open the image of a SCSI disk and put it on its bus. Returns whether it is
+   there. */
+static int
+scsi_disk_join_bus(const uint8_t c)
+{
+    scsi_disk_t *dev;
+
+    const uint8_t scsi_bus = (hdd[c].scsi_id >> 4) & 0x0f;
+    const uint8_t scsi_id  = hdd[c].scsi_id & 0x0f;
+
+    /* Make sure to ignore any SCSI disk that has an out of range SCSI bus. */
+    if (scsi_bus >= SCSI_BUS_MAX)
+        return 0;
+
+    /* Make sure to ignore any SCSI disk that has an out of range ID. */
+    if (scsi_id >= SCSI_ID_MAX)
+        return 0;
+
+    /* Make sure to ignore any SCSI disk whose image file name is empty. */
+    if (strlen(hdd[c].fn) == 0)
+        return 0;
+
+    /* Make sure to ignore any SCSI disk whose image fails to load. */
+    if (!hdd_image_load(c))
+        return 0;
+
+    const char *ctrl_name = scsi_bus_get_controller_internal_name(scsi_bus);
+    hdd_preset_apply_for_scsi_controller(c, ctrl_name);
+
+    if (hdd[c].priv == NULL) {
+        hdd[c].priv  = (scsi_disk_t *) calloc(1, sizeof(scsi_disk_t));
+        dev          = (scsi_disk_t *) hdd[c].priv;
+
+        char n[1024] = { 0 };
+
+        sprintf(n, "HDD %i SCSI ", c + 1);
+        dev->log     = log_open(n);
+    }
+
+    dev = (scsi_disk_t *) hdd[c].priv;
+
+    scsi_disk_log(dev->log, "SCSI disk hard_reset drive=%d\n", c);
+
+    if (dev->tf == NULL)
+        dev->tf     = (ide_tf_t *) calloc(1, sizeof(ide_tf_t));
+
+    /* SCSI disk, attach to the SCSI bus. */
+    scsi_device_t *sd = &scsi_devices[scsi_bus][scsi_id];
+
+    sd->sc             = (scsi_common_t *) dev;
+    sd->command        = scsi_disk_command;
+    sd->request_sense  = scsi_disk_request_sense_for_scsi;
+    sd->reset          = scsi_disk_reset;
+    sd->phase_data_out = scsi_disk_phase_data_out;
+    sd->command_stop   = scsi_disk_command_stop;
+    sd->type           = SCSI_FIXED_DISK;
+
+    scsi_disk_log(dev->log, "SCSI disk %i attached to SCSI ID %i\n", c, hdd[c].scsi_id);
+
+    return 1;
+}
+
+static void
+scsi_disk_ready(const uint8_t c)
+{
+    scsi_disk_t *dev = (scsi_disk_t *) hdd[c].priv;
+
+    dev->id      = c;
+    dev->drv     = &hdd[c];
+
+    dev->cur_lun = SCSI_LUN_USE_CDB;
+
+    scsi_disk_init(dev);
+
+    scsi_disk_mode_sense_load(dev);
+}
+
 void
 scsi_disk_hard_reset(void)
 {
@@ -1819,59 +1920,7 @@ scsi_disk_hard_reset(void)
         uint8_t valid = 0;
 
         if (hdd[c].bus_type == HDD_BUS_SCSI) {
-            const uint8_t scsi_bus = (hdd[c].scsi_id >> 4) & 0x0f;
-            const uint8_t scsi_id  = hdd[c].scsi_id & 0x0f;
-
-            /* Make sure to ignore any SCSI disk that has an out of range SCSI bus. */
-            if (scsi_bus >= SCSI_BUS_MAX)
-                continue;
-
-            /* Make sure to ignore any SCSI disk that has an out of range ID. */
-            if (scsi_id >= SCSI_ID_MAX)
-                continue;
-
-            /* Make sure to ignore any SCSI disk whose image file name is empty. */
-            if (strlen(hdd[c].fn) == 0)
-                continue;
-
-            /* Make sure to ignore any SCSI disk whose image fails to load. */
-            if (!hdd_image_load(c))
-                continue;
-
-            valid = 1;
-
-            const char *ctrl_name = scsi_bus_get_controller_internal_name(scsi_bus);
-            hdd_preset_apply_for_scsi_controller(c, ctrl_name);
-
-            if (hdd[c].priv == NULL) {
-                hdd[c].priv  = (scsi_disk_t *) calloc(1, sizeof(scsi_disk_t));
-                dev          = (scsi_disk_t *) hdd[c].priv;
-
-                char n[1024] = { 0 };
-
-                sprintf(n, "HDD %i SCSI ", c + 1);
-                dev->log     = log_open(n);
-            }
-
-            dev = (scsi_disk_t *) hdd[c].priv;
-
-            scsi_disk_log(dev->log, "SCSI disk hard_reset drive=%d\n", c);
-
-            if (dev->tf == NULL)
-                dev->tf     = (ide_tf_t *) calloc(1, sizeof(ide_tf_t));
-
-            /* SCSI disk, attach to the SCSI bus. */
-            scsi_device_t *sd = &scsi_devices[scsi_bus][scsi_id];
-
-            sd->sc             = (scsi_common_t *) dev;
-            sd->command        = scsi_disk_command;
-            sd->request_sense  = scsi_disk_request_sense_for_scsi;
-            sd->reset          = scsi_disk_reset;
-            sd->phase_data_out = scsi_disk_phase_data_out;
-            sd->command_stop   = scsi_disk_command_stop;
-            sd->type           = SCSI_FIXED_DISK;
-
-            scsi_disk_log(dev->log, "SCSI disk %i attached to SCSI ID %i\n", c, hdd[c].scsi_id);
+            valid = scsi_disk_join_bus(c);
         } else if (hdd[c].bus_type == HDD_BUS_ATAPI) {
             /* Make sure to ignore any SCSI disk whose image file name is empty. */
             if (strlen(hdd[c].fn) == 0)
@@ -1928,18 +1977,45 @@ scsi_disk_hard_reset(void)
             }
         }
 
-        if (valid) {
-            dev          = (scsi_disk_t *) hdd[c].priv;
+        if (valid)
+            scsi_disk_ready(c);
+    }
+}
 
-            dev->id      = c;
-            dev->drv     = &hdd[c];
+/* Take a disk off its bus, if it has one, and close its image. */
+static void
+scsi_disk_close_one(const uint8_t c)
+{
+    scsi_disk_t *dev = (scsi_disk_t *) hdd[c].priv;
 
-            dev->cur_lun = SCSI_LUN_USE_CDB;
+    if (hdd[c].bus_type == HDD_BUS_SCSI) {
+        scsi_device_t *sd = &scsi_devices[(hdd[c].scsi_id >> 4) & 0x0f][hdd[c].scsi_id & 0x0f];
 
-            scsi_disk_init(dev);
-
-            scsi_disk_mode_sense_load(dev);
+        /* A disk whose image didn't load never got the place. */
+        if ((dev != NULL) && (sd->sc == (scsi_common_t *) dev)) {
+            memset(sd, 0x00, sizeof(scsi_device_t));
+            sd->type = SCSI_NONE;
         }
+    }
+
+    hdd_image_close(c);
+
+    if (dev) {
+        free(dev->temp_buffer);
+
+        if (dev->tf)
+            free(dev->tf);
+
+        if (dev->log != NULL) {
+            scsi_disk_log(dev->log, "Log closed\n");
+
+            log_close(dev->log);
+            dev->log = NULL;
+        }
+
+        free(dev);
+
+        hdd[c].priv = NULL;
     }
 }
 
@@ -1947,33 +2023,77 @@ void
 scsi_disk_close(void)
 {
     for (uint8_t c = 0; c < HDD_NUM; c++) {
-        if ((hdd[c].bus_type == HDD_BUS_SCSI) || (hdd[c].bus_type == HDD_BUS_ATAPI)) {
-            if (hdd[c].bus_type == HDD_BUS_SCSI) {
-                const uint8_t scsi_bus = (hdd[c].scsi_id >> 4) & 0x0f;
-                const uint8_t scsi_id  = hdd[c].scsi_id & 0x0f;
-
-                memset(&scsi_devices[scsi_bus][scsi_id], 0x00, sizeof(scsi_device_t));
-            }
-
-            hdd_image_close(c);
-
-            scsi_disk_t *dev = hdd[c].priv;
-
-            if (dev) {
-                if (dev->tf)
-                    free(dev->tf);
-
-                if (dev->log != NULL) {
-                    scsi_disk_log(dev->log, "Log closed\n");
-
-                    log_close(dev->log);
-                    dev->log = NULL;
-                }
-
-                free(dev);
-
-                hdd[c].priv = NULL;
-            }
-        }
+        if ((hdd[c].bus_type == HDD_BUS_SCSI) || (hdd[c].bus_type == HDD_BUS_ATAPI))
+            scsi_disk_close_one(c);
     }
+}
+
+/*
+   Put a hard disk in a machine that runs: hdd[c], filled in by the caller, goes
+   on its bus. Its first command gets a unit attention, as from a real disk that
+   was just powered. Returns 0 when its image can't be opened; hdd[c] is unused
+   again then.
+ */
+int
+scsi_disk_attach(const uint8_t c)
+{
+    if (!scsi_disk_join_bus(c)) {
+        always_log("Hard disk %i: %s could not be opened\n", c + 1, hdd[c].fn);
+        hdd_image_close(c);
+        memset(&hdd[c], 0, sizeof(hard_disk_t));
+        return 0;
+    }
+
+    scsi_disk_ready(c);
+    ((scsi_disk_t *) hdd[c].priv)->unit_attention = 1;
+    hdd_unsaved[c]                                = 1;
+    hdd_audio_attach_drive(c);
+
+    return 1;
+}
+
+/*
+   Take a SCSI hard disk out of a machine that runs. From the first call on it
+   starts no new command. While it is still on one this returns 0, and the
+   caller asks again a little later: the cards hold on to a device in the middle
+   of a command, and some end the emulator if it is gone. Returns 1 when the disk
+   is off its bus, its image is closed and hdd[c] is unused.
+ */
+int
+scsi_disk_detach(const uint8_t c)
+{
+    scsi_device_t *sd     = &scsi_devices[(hdd[c].scsi_id >> 4) & 0x0f][hdd[c].scsi_id & 0x0f];
+    const int      on_bus = (hdd[c].priv != NULL) && (sd->sc == (scsi_common_t *) hdd[c].priv);
+
+    if (on_bus) {
+        sd->leaving = 1;
+        if (scsi_device_in_use(sd))
+            return 0;
+    }
+
+    /* A card may still be about to read how the last command ended. */
+    const uint8_t status = sd->status;
+    const uint8_t phase  = sd->phase;
+
+    scsi_disk_close_one(c);
+    if (on_bus) {
+        sd->status = status;
+        sd->phase  = phase;
+    }
+
+    hdd_audio_detach_drive(c);
+    memset(&hdd[c], 0, sizeof(hard_disk_t));
+    hdd_unsaved[c] = 1;
+
+    return 1;
+}
+
+/* The disk stays after all. */
+void
+scsi_disk_detach_cancel(const uint8_t c)
+{
+    scsi_device_t *sd = &scsi_devices[(hdd[c].scsi_id >> 4) & 0x0f][hdd[c].scsi_id & 0x0f];
+
+    if ((hdd[c].priv != NULL) && (sd->sc == (scsi_common_t *) hdd[c].priv))
+        sd->leaving = 0;
 }

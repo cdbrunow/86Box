@@ -38,6 +38,7 @@
 #define HDD_OVERHEAD_TIME 50.0
 
 hard_disk_t hdd[HDD_SLOTS];
+uint8_t     hdd_unsaved[HDD_SLOTS];
 
 int
 hdd_init(void)

@@ -118,6 +118,7 @@ startup), `frames` (frames rendered) and `held`.
 | `tape load <drive> <path>` / `tape eject <drive>` | Change tape media (SIMH `.tap` images) in tape drive `<drive>` (0 to 3), on any bus. `wp://` before the path write-protects it. A path that doesn't exist gets a new blank tape for the drive's medium type, as the menu's "New image" makes. Reply has `wp` and `created`. See [Tape drives](#tape-drives). |
 | `rdisk load <drive> <path>` / `rdisk eject <drive>` | Change removable disk media. A folder or an archive is mounted as a FAT12, FAT16 or FAT32 disk, on the drive's default medium or the smallest one it fits; `wp://` before the path write-protects it. If no medium holds everything, the largest one gets what fits, and the reply has `left_out` as for `fdd load`. |
 | `mo load <drive> <path>` / `mo eject <drive>` | Change magneto-optical media. A folder or an archive is mounted as a FAT disk without a partition table, in the medium's sector size, on the drive's default medium or the smallest one it fits; MiniDiscs can't take one. `wp://` and `left_out` are as for `rdisk load`. |
+| `hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path>` / `hdd detach <disk>` | Put a SCSI hard disk into the running machine, or take one out. `<disk>` is its number as in `86box.cfg`, from 1 (`hdd_01_...`). Reply has `disk` and `ms`. See [Hard disks](#hard-disks). |
 | `net connect <card> [on\|off]` | Plug or pull the network cable of card `<card>` (0 = `net_01_card`), as the network menu's "Connected" does; with no argument, a query. Reply has `card` and `connected`. See [Network cable](#network-cable). |
 | `pccard insert <a\|b> <card> [<mac>]` / `pccard remove <a\|b>` | Put a PC Card into a socket, or take it out, while the machine runs. `<card>` is its internal name (`3c589d`, `te100pc16`, `apa1460`), `<mac>` a network card's three bytes as `86box.cfg` has them (`12:34:56`). Reply has `socket`, `card` (what was asked for, `none` for `remove`) and `ms`. See [PC Cards](#pc-cards). |
 | `usb ports` | The USB ports, as `ports`: each one's `port` label (`1`, `2`... on the controllers, `1.2` on a hub), `state` (`empty`, `flash`, `device` or `off`), and for a flash drive its `image`, `wp` and `online` (the host can reach it), for any other device its `device` name. |
@@ -261,6 +262,38 @@ fails with `no such network card` if that card isn't configured.
   configuration (the menu does). The state goes into `net_01_link` the next
   time the configuration is saved for another reason; until then a VM
   started again comes up as its configuration says, normally plugged in.
+
+## Hard disks
+
+`hdd attach` and `hdd detach` do what a hand on a hot-swap bay does, with hard
+disks on bus `scsi` and no others.
+
+- `attach` wants a disk number that isn't in use and an ID that nothing has, on
+  the bus of a SCSI card (`0:03` as in `hdd_01_scsi_location`). The geometry is
+  `hdd_01_parameters`' first three numbers and `<sound>` a profile as
+  `hdd_01_audio`, `none` without it. The image must exist; it isn't made. The
+  path is the rest of the line. The bus isn't checked for the card's own ID,
+  which is usually 7.
+- The disk is on its bus when the answer comes. As from a real disk that was
+  just powered, its first command but INQUIRY gets a unit attention (sense 6h,
+  29h "power on, reset or bus device reset occurred"); REQUEST SENSE is told
+  the same.
+- `detach` lets no new command start: from the request on, selecting the disk
+  times out. A command that is under way first ends as it would have, for which
+  it waits up to 500 ms of emulated time (a machine that is held runs on that
+  long); then the image is closed and the ID free. If the command hasn't ended
+  by then, because the guest stopped in the middle of its data, the answer is
+  `busy` and the disk stays as it was.
+- What the guest makes of either is its own affair: nothing on the bus tells it.
+- Errors: `no such hard disk`, `that disk is in use`, `no such bus`, `that id is
+  taken`, `cannot load the image; the log says why`, `not a SCSI disk`, `busy`,
+  and `usage: ...`.
+- Like the media commands, neither saves the configuration: `86box.cfg` keeps
+  what it says of the disk, also when it is saved for another reason, unless the
+  Settings dialog is confirmed. A hard reset keeps what was put in and leaves
+  out what was taken out.
+- The number may be used again, for the same disk or another. What a guest
+  saved in mode page 30h (`nvr/scsi_disk_NN_mode_sense.bin`) goes by the number.
 
 ## PC Cards
 

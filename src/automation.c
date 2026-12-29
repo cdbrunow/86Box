@@ -67,12 +67,15 @@ typedef int sock_t;
 #include <86box/fdd.h>
 #include <86box/fat_image.h>
 #include <86box/cdrom.h>
+#include <86box/scsi.h>
 #include <86box/scsi_device.h>
 #include <86box/rdisk.h>
 #include <86box/mo.h>
 #include <86box/hdd.h>
+#include <86box/hdd_audio.h>
 #include <86box/cassette.h>
 #include <86box/cartridge.h>
+#include <86box/scsi_disk.h>
 #include <86box/scsi_tape.h>
 #include <86box/md.h>
 #include <86box/network.h>
@@ -137,6 +140,9 @@ automation_log(const char *fmt, ...)
 #    define automation_log(fmt, ...)
 #endif
 
+/* How long, in emulated time, hdd detach waits for a command to end. */
+#define HDD_DETACH_MS 500
+
 enum {
     CMD_NONE = 0,
     CMD_STEP,
@@ -145,7 +151,8 @@ enum {
     CMD_WAIT_SERIAL,
     CMD_KEYS,
     CMD_WAIT_SOUND,
-    CMD_WAIT_SILENCE
+    CMD_WAIT_SILENCE,
+    CMD_HDD_DETACH
 };
 
 typedef struct {
@@ -195,6 +202,7 @@ static char     wait_text[REQ_MAX];
 static uint32_t wait_addr;
 static uint8_t  wait_bytes[256];
 static int      wait_len;
+static int      hdd_leaving; /* the disk that CMD_HDD_DETACH waits for */
 static uint64_t emu_ms; /* emulated ms executed since startup */
 static char     timed_extra[256]; /* more fields for the reply that ends a timed command */
 
@@ -1151,6 +1159,152 @@ cmd_pccard(int argc, char **argv)
     sb_printf(&resp, ",\"ms\":%llu}", (unsigned long long) emu_ms);
 }
 
+/* hdd attach and hdd detach: a SCSI hard disk in and out while the machine
+   runs. Disks are numbered from 1, as 86box.cfg does. */
+static void
+respond_hdd(int n)
+{
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"disk\":%d,\"ms\":%llu}", n + 1, (unsigned long long) emu_ms);
+}
+
+static int
+hdd_number(const char *s)
+{
+    char      *end;
+    const long n = strtol(s, &end, 10);
+
+    return ((end == s) || (*end != '\0') || (n < 1) || (n > HDD_NUM)) ? -1 : (int) (n - 1);
+}
+
+/* <spt>,<heads>,<cylinders>[,<sound profile>] */
+static int
+hdd_geometry(const char *s, hard_disk_t *disk)
+{
+    unsigned int spt;
+    unsigned int heads;
+    unsigned int cylinders;
+    int          used = 0;
+
+    if ((sscanf(s, "%4u,%4u,%7u%n", &spt, &heads, &cylinders, &used) != 3) || !spt || (spt > 255) || !heads ||
+        (heads > 255) || !cylinders || (cylinders > 266305) || ((s[used] != '\0') && (s[used] != ',')))
+        return 0;
+
+    disk->spt    = spt;
+    disk->hpc    = heads;
+    disk->tracks = cylinders;
+    if (s[used] == ',')
+        disk->audio_profile = hdd_audio_get_profile_by_internal_name(s + used + 1);
+
+    return 1;
+}
+
+static void
+cmd_hdd_attach(char **argv, const char *path)
+{
+    const int    n    = hdd_number(argv[2]);
+    int          used = 0;
+    unsigned int bus;
+    unsigned int id;
+    hard_disk_t  disk;
+
+    if (n < 0) {
+        respond_error("no such hard disk");
+        return;
+    }
+
+    memset(&disk, 0, sizeof(disk));
+    disk.bus_type     = HDD_BUS_SCSI;
+    disk.speed_preset = hdd_preset_get_from_internal_name("1997_5400rpm"); /* 86box.cfg's without a key */
+    if ((sscanf(argv[3], "%2u:%2u%n", &bus, &id, &used) != 2) || (argv[3][used] != '\0') || (id >= SCSI_ID_MAX) ||
+        !hdd_geometry(argv[4], &disk) || (strlen(path) >= sizeof(disk.fn))) {
+        respond_error("usage: hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path>");
+        return;
+    }
+    if (hdd[n].bus_type != HDD_BUS_DISABLED) {
+        respond_error("that disk is in use");
+        return;
+    }
+    if ((bus >= SCSI_BUS_MAX) || (scsi_bus_get_controller_internal_name((uint8_t) bus) == NULL)) {
+        respond_error("no such bus");
+        return;
+    }
+    if (scsi_devices[bus][id].type != SCSI_NONE) {
+        respond_error("that id is taken");
+        return;
+    }
+
+    /* An image that isn't there would be made, one that is in use already or a
+       broken VHD would end the emulator. */
+    hdd_image_info_t info;
+    int              good = (hdd_image_probe(path, &info) == HDD_IMAGE_OK);
+
+    strcpy(disk.fn, path);
+    path_normalize(disk.fn);
+    for (int i = 0; i < HDD_NUM; i++) {
+        if ((hdd[i].bus_type != HDD_BUS_DISABLED) && !strcmp(hdd[i].fn, disk.fn))
+            good = 0;
+    }
+    if (!good)
+        always_log("Automation: hard disk %d: %s isn't there, isn't an image or is another disk's\n", n + 1, path);
+
+    disk.scsi_id = (uint8_t) ((bus << 4) | id);
+    if (good) {
+        hdd[n] = disk;
+        good   = scsi_disk_attach((uint8_t) n);
+    }
+    if (!good) {
+        respond_error("cannot load the image; the log says why");
+        return;
+    }
+
+    ui_sb_update_panes();
+    respond_hdd(n);
+}
+
+/* Whether hdd detach is done: the disk is out, or it stays. The reply is ready
+   then. */
+static int
+hdd_detach_done(int give_up)
+{
+    if (hdd[hdd_leaving].bus_type != HDD_BUS_SCSI) /* the settings were changed meanwhile */
+        respond_error("no such hard disk");
+    else if (scsi_disk_detach((uint8_t) hdd_leaving)) {
+        ui_sb_update_panes();
+        respond_hdd(hdd_leaving);
+    } else if (give_up) {
+        scsi_disk_detach_cancel((uint8_t) hdd_leaving);
+        respond_error("busy");
+    } else
+        return 0;
+
+    return 1;
+}
+
+/* Returns whether the request is answered: a disk in the middle of a command
+   has to finish it first. */
+static int
+cmd_hdd(int argc, char **argv, char **rest)
+{
+    if ((argc >= 6) && !strcmp(argv[1], "attach"))
+        cmd_hdd_attach(argv, rest[5]);
+    else if ((argc == 3) && !strcmp(argv[1], "detach")) {
+        const int n = hdd_number(argv[2]);
+
+        if ((n < 0) || (hdd[n].bus_type == HDD_BUS_DISABLED))
+            respond_error("no such hard disk");
+        else if (hdd[n].bus_type != HDD_BUS_SCSI)
+            respond_error("not a SCSI disk");
+        else {
+            hdd_leaving = n;
+            return hdd_detach_done(0);
+        }
+    } else
+        respond_error("usage: hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path> | hdd detach <disk>");
+
+    return 1;
+}
+
 void
 automation_reset(int hard)
 {
@@ -2016,6 +2170,8 @@ static void
 disconnected(UNUSED(void *priv))
 {
     if (cmd != CMD_NONE) {
+        if (cmd == CMD_HDD_DETACH)
+            scsi_disk_detach_cancel((uint8_t) hdd_leaving);
         cmd = CMD_NONE;
         if (cmd_was_held)
             runctl_set_hold(1, 0);
@@ -2084,6 +2240,11 @@ end_timed_stopped(int matched, const char *stopped)
     if (cmd_was_held)
         runctl_set_hold(1, 0);
     cmd_was_held = 0;
+    if (which == CMD_HDD_DETACH) {
+        hdd_detach_done(1);
+        complete();
+        return;
+    }
     resp.len = 0;
     sb_printf(&resp, "{\"ok\":true,\"ms\":%llu,\"frames\":%llu,\"held\":%s",
               (unsigned long long) emu_ms, (unsigned long long) frame_count, is_held() ? "true" : "false");
@@ -2994,6 +3155,11 @@ handle_request(char *line)
         }
     } else if (!strcmp(argv[0], "pccard")) {
         cmd_pccard(argc, argv);
+    } else if (!strcmp(argv[0], "hdd")) {
+        if (!cmd_hdd(argc, argv, rest)) {
+            begin_timed(CMD_HDD_DETACH, HDD_DETACH_MS);
+            return;
+        }
     } else if (!strcmp(argv[0], "cd") && (argc >= 3)) {
         /* cd load <drive> <path> | cd eject <drive> */
         int id = atoi(argv[2]);
@@ -3266,6 +3432,14 @@ automation_quantum(void)
             end_timed(0);
         else
             timed_extra[0] = '\0';
+    } else if (cmd == CMD_HDD_DETACH) {
+        if (hdd_detach_done(emu_ms >= cmd_deadline)) {
+            cmd = CMD_NONE;
+            if (cmd_was_held)
+                runctl_set_hold(1, 0);
+            cmd_was_held = 0;
+            complete();
+        }
     } else if (emu_ms >= cmd_deadline)
         end_timed(-1);
 }

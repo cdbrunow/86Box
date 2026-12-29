@@ -69,6 +69,10 @@ extern void hdd_audio_seek(hard_disk_t *hdd, uint32_t new_cylinder);
 /* Per-drive spindle control */
 extern void hdd_audio_spinup_drive(int hdd_index);
 extern void hdd_audio_spindown_drive(int hdd_index);
+
+/* A drive put in or taken out while the machine runs. */
+extern void hdd_audio_attach_drive(int hdd_index);
+extern void hdd_audio_detach_drive(int hdd_index);
 extern hdd_spindle_state_t hdd_audio_get_drive_spindle_state(int hdd_index);
 
 /* Legacy functions for backward compatibility - operate on all drives */

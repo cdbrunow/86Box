@@ -4991,6 +4991,9 @@ save_hard_disks(void)
 
     memset(temp, 0x00, sizeof(temp));
     for (uint8_t c = 0; c < HDD_NUM; c++) {
+        if (hdd_unsaved[c])
+            continue;
+
         sprintf(temp, "hdd_%02i_parameters", c + 1);
         if (hdd_is_valid(c)) {
             p = hdd_bus_to_string(hdd[c].bus_type, 0);

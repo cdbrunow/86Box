@@ -265,6 +265,7 @@ SettingsHarddisks::save(int soft)
         return;
 
     memset(hdd, 0, sizeof(hdd));
+    memset(hdd_unsaved, 0, sizeof(hdd_unsaved));
 
     auto *model = ui->treeView->model();
     int   rows  = model->rowCount();

@@ -251,6 +251,9 @@ extern const char *hdd_lpt_bridge_get_name(int bridge);
 extern int         cdrom_lpt_bridge_valid(int bridge);
 
 extern hard_disk_t  hdd[HDD_SLOTS];
+/* Set for a slot that a disk was put in or taken out of while the machine runs:
+   the configuration file keeps what it says of it. */
+extern uint8_t      hdd_unsaved[HDD_SLOTS];
 extern unsigned int hdd_table[128][3];
 
 extern int   hdd_init(void);
