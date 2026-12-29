@@ -206,4 +206,10 @@ extern void nvr_smi_status_clear(nvr_t *nvr);
 extern char *nvr_path(char *str);
 extern FILE *nvr_fopen(char *str, char *mode);
 
+/* Replace a file in the NVR area in one step: write to what the first gives,
+   then the second puts it in the file's place, if all of it was written. A
+   process that dies in between leaves the old file whole. */
+extern FILE *nvr_replace_open(const char *str);
+extern int   nvr_replace_close(const char *str, FILE *fp);
+
 #endif /*EMU_NVR_H*/

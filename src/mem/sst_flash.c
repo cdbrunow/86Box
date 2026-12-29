@@ -76,6 +76,7 @@ struct sst_t {
     char nvr_path[1024];
 
     pc_timer_t page_write_timer;
+    pc_timer_t save_timer;
 };
 
 /*
@@ -193,6 +194,16 @@ static const sst_sector_t amd29f020a_sectors[] = {
     { 0x00000, 0x00000 }
 };
 
+/* The guest changed the contents: the file is saved soon, once for all that is
+   written until then, as an erase and what fills it again come together. */
+static void
+sst_flash_changed(sst_t *dev)
+{
+    dev->dirty = 1;
+    if ((dev->nvr_path[0] != '\0') && !timer_is_enabled(&dev->save_timer))
+        timer_on_auto(&dev->save_timer, FLASH_SAVE_US);
+}
+
 static void
 sst_sector_erase(sst_t *dev, uint32_t addr)
 {
@@ -221,7 +232,7 @@ sst_sector_erase(sst_t *dev, uint32_t addr)
 
     memset(&dev->array[base], 0xff, size);
 
-    dev->dirty = 1;
+    sst_flash_changed(dev);
 }
 
 static void
@@ -242,6 +253,7 @@ sst_new_command(sst_t *dev, uint32_t addr, uint8_t val)
                     size -= 0x2000;
 
                 memset(&(dev->array[base]), 0xff, size);
+                sst_flash_changed(dev);
                 dev->command_state = 0;
                 break;
 
@@ -319,7 +331,7 @@ sst_page_write(void *priv)
                     continue;
 
                 dev->array[dev->page_base + i] = dev->page_buffer[i];
-                dev->dirty |= 1;
+                sst_flash_changed(dev);
             }
         }
     }
@@ -440,7 +452,7 @@ sst_write(uint32_t addr, uint8_t val, void *priv)
                 dev->command_state = 0;
 
                 dev->array[addr & dev->mask] = val;
-                dev->dirty                   = 1;
+                sst_flash_changed(dev);
             } else {
                 dev->command_state++;
                 sst_buf_write(dev, addr, val);
@@ -597,6 +609,25 @@ sst_flash_reset(sst_t *dev)
     dev->id_mode       = 0;
 }
 
+static void
+sst_flash_save(sst_t *dev)
+{
+    FILE *fp = nvr_replace_open(dev->nvr_path);
+
+    if (fp != NULL)
+        fwrite(&(dev->array[dev->data_base]), dev->size, 1, fp);
+    if (nvr_replace_close(dev->nvr_path, fp))
+        dev->dirty = 0;
+}
+
+static void
+sst_flash_save_timer(void *priv)
+{
+    /* If it fails, the chip stays dirty and says so when it is closed. */
+    if (!dump_missing)
+        sst_flash_save((sst_t *) priv);
+}
+
 sst_t *
 sst_flash_create(const device_t *model, const sst_flash_cfg_t *cfg)
 {
@@ -654,6 +685,7 @@ sst_flash_create(const device_t *model, const sst_flash_cfg_t *cfg)
             dev->dirty = 1; /* It is by definition dirty on creation. */
     }
 
+    timer_add(&dev->save_timer, sst_flash_save_timer, dev, 0);
     if (!dev->is_39)
         timer_add(&dev->page_write_timer, sst_page_write, dev, 0);
 
@@ -663,18 +695,13 @@ sst_flash_create(const device_t *model, const sst_flash_cfg_t *cfg)
 void
 sst_flash_destroy(sst_t *dev)
 {
-    FILE *fp;
-
     if (!dev->is_39)
         timer_disable(&dev->page_write_timer);
+    timer_stop(&dev->save_timer);
 
-    if (dev->dirty && (dev->nvr_path[0] != '\0')) {
-        fp = nvr_fopen(dev->nvr_path, "wb");
-        if (fp != NULL) {
-            if (!dump_missing)
-                fwrite(&(dev->array[dev->data_base]), dev->size, 1, fp);
-            fclose(fp);
-        } else if (!dump_missing)
+    if (dev->dirty && (dev->nvr_path[0] != '\0') && !dump_missing) {
+        sst_flash_save(dev);
+        if (dev->dirty)
             warning("Unable to open %s for writing, please make sure your NVR folder is writable\n", dev->nvr_path);
     }
 

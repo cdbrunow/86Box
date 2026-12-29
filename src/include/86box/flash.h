@@ -21,6 +21,10 @@
 
 #define AMD_FLAG_LEGACY           0x01
 
+/* How long after a guest first writes to a chip its backing file is saved, in
+   microseconds of emulated time: the pace of the CMOS (runctl.c). */
+#define FLASH_SAVE_US 2000000.0
+
 struct _mem_mapping_;
 
 /*
@@ -28,7 +32,9 @@ struct _mem_mapping_;
  * map their own chips. Each family has the same calls: create a chip from
  * one of its descriptors below, which then only describes the chip and is
  * not added as a device, map windows of it, and destroy it, which saves it
- * to its backing file. A window bigger than the chip repeats the chip, and
+ * to its backing file. The Intel (28F00x) and SST families are also saved
+ * FLASH_SAVE_US after a guest writes to them, so that a process killed later
+ * loses nothing. A window bigger than the chip repeats the chip, and
  * starts on a multiple of the chip's size.
  */
 typedef struct flash_cfg_t {
