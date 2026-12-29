@@ -36,6 +36,7 @@
 #include <86box/fdc_ext.h>
 #include <86box/char.h>
 #include <86box/keyboard.h>
+#include <86box/mca_serial.h>
 #include <86box/mouse.h>
 #include <86box/isartc.h>
 #include <86box/version.h>
@@ -100,6 +101,7 @@ static const category_t categories[] = {
     { "scsi",            scsi_card_getdevice,   scsi_card_get_internal_name,   scsi_card_available,    0, 1 },
     { "fdc",             fdc_card_getdevice,    fdc_card_get_internal_name,    fdc_card_available,     0, 0 },
     { "serial_backends", char_get_device,       char_internal_name,            NULL,                   DEVICE_COM, 1 },
+    { "mca_serial",      mca_serial_get_device, mca_serial_get_internal_name,  NULL,                   0, 0 },
     { "keyboard",        keyboard_get_device,   keyboard_get_internal_name,    NULL,                   0, 0 },
     { "mouse",           mouse_get_device,      mouse_get_internal_name,       NULL,                   0, 0 },
     { "isartc",          isartc_get_device,     isartc_get_internal_name,      NULL,                   0, 0 },

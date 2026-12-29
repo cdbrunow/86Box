@@ -77,6 +77,7 @@
 #include <86box/pcmcia.h>
 #include <86box/lpt.h>
 #include <86box/serial.h>
+#include <86box/mca_serial.h>
 #include <86box/keyboard.h>
 #include <86box/mouse.h>
 #include <86box/gameport.h>
@@ -2132,6 +2133,9 @@ pc_reset_hard_init(void)
     /* note: PLIP LPT side has to be initialized before the network side */
     lpt_standalone_init();
     lpt_devices_init();
+
+    /* IBM's Micro Channel serial cards have the COM ports after the machine's own. */
+    mca_serial_cards_init();
 
     /* Reset the UARTs first. SLIP COM hardware needs its UART before the
        network side, while char API modem backends attach after network cards

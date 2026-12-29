@@ -67,6 +67,7 @@ and `fpus[]` with the `internal_name` for `[Machine] fpu_type`.
 | `scsi` | `[Storage controllers] scsicard_1` and on |
 | `fdc` | `[Storage controllers] fdc` |
 | `serial_backends` | `[Ports (COM & LPT)] serial1_device` and on |
+| `mca_serial` | `[Ports (COM & LPT)] mca_serial_1` and `mca_serial_2` |
 | `keyboard` | `[Input devices] keyboard_type` |
 | `mouse` | `[Input devices] mouse_type` |
 | `isartc` | `[Other peripherals] isartc_type` |

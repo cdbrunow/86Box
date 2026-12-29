@@ -1276,6 +1276,13 @@ serial_set_next_inst(int ni)
     next_inst = ni;
 }
 
+/* The COM port that the next UART will be, from 0. */
+int
+serial_get_next_inst(void)
+{
+    return next_inst;
+}
+
 void
 serial_standalone_init(void)
 {

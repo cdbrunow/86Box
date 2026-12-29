@@ -343,6 +343,7 @@ extern void      serial_irq(serial_t *dev, uint8_t irq);
 extern void      serial_set_irq_direct(serial_t *dev, int direct);
 extern void      serial_write_fifo(serial_t *dev, uint8_t dat);
 extern void      serial_set_next_inst(int ni);
+extern int       serial_get_next_inst(void);
 extern void      serial_standalone_init(void);
 extern void      serial_set_clock_src(serial_t *dev, double clock_src);
 extern void      serial_set_split_rx(serial_t *dev, int baud);

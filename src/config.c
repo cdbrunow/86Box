@@ -61,6 +61,7 @@
 #include <86box/pcmcia.h>
 #include <86box/lpt.h>
 #include <86box/serial.h>
+#include <86box/mca_serial.h>
 #include <86box/hdd.h>
 #include <86box/hdd_audio.h>
 #include <86box/hdc.h>
@@ -1428,6 +1429,20 @@ load_ports(void)
         com_ports[c].irq = serial_irq_valid(irq) ? irq : 0;
         if (!com_ports[c].irq && ini_section_get_string(cat, temp, NULL))
             always_log("Config: %s is not an IRQ a serial port can have\n", temp);
+    }
+
+    /* IBM's serial cards for the Micro Channel. */
+    for (int c = 0; c < MCA_SERIAL_MAX; c++) {
+        sprintf(temp, "mca_serial_%d", c + 1);
+        p                     = ini_section_get_string(cat, temp, "none");
+        mca_serial_current[c] = mca_serial_get_from_internal_name(p);
+        if (mca_serial_current[c] < 0) {
+            always_log("Config: %s is %s, which is no Micro Channel serial card\n", temp, p);
+            mca_serial_current[c] = 0;
+        } else if (mca_serial_current[c] && !machine_has_bus(machine, MACHINE_BUS_MCA)) {
+            always_log("Config: %s is %s, but this machine has no Micro Channel\n", temp, p);
+            mca_serial_current[c] = 0;
+        }
     }
 
     for (int c = 0; c < PARALLEL_MAX; c++) {
@@ -4405,6 +4420,14 @@ save_ports(void)
             ini_section_set_int(cat, temp, com_ports[c].irq);
         else
             ini_section_delete_var(cat, temp);
+    }
+
+    for (int c = 0; c < MCA_SERIAL_MAX; c++) {
+        sprintf(temp, "mca_serial_%d", c + 1);
+        if (mca_serial_current[c] == 0)
+            ini_section_delete_var(cat, temp);
+        else
+            ini_section_set_string(cat, temp, mca_serial_get_internal_name(mca_serial_current[c]));
     }
 
     for (int c = 0; c < PARALLEL_MAX; c++) {
