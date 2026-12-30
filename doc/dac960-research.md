@@ -226,6 +226,16 @@ Read 02h, Write 03h. Read/write mailbox layout: opcode, id, sector count,
 address (bytes 8-11). The BIOS presents a fixed geometry of 128 heads and
 32 sectors per track.
 
+One opcode not found in any open driver turned up while running the ROM:
+**08h** returns a system drive's size in sectors as a 32-bit value at the
+buffer address (drive number in mailbox byte 7). The BIOS uses it for INT 13h
+functions 08h and 15h.
+
+Verification: the 1.05 ROM was executed in an x86 emulator (Unicorn) against
+a Python model of the protocol above. It completed its start-up handshake,
+issued Enquiry, printed firmware "1.99", hooked INT 13h, and performed reads,
+writes, and functions 08h/15h correctly, using IRQ 14 for completions.
+
 Not yet examined: `DACMCF.EXE` (which configuration commands it needs), the
 OS/2 and NT drivers, and what the 4 KB ROM embedded in the EISA firmware
 images actually is (it is labelled "IBM RAID BIOS 1.06" but does not contain
@@ -283,3 +293,23 @@ The NetBSD `mlx_eisa.c` is the only open description of the EISA interface.
 
 Licensing: the Linux files are GPL-2.0 (compatible with 86Box); the BSD
 drivers are 2-clause BSD. Structure layouts can be reimplemented from either.
+
+## 7. Implementation status
+
+`src/scsi/scsi_dac960.c` is a first cut of the Micro Channel card
+(`dac960m_ibm`, adapter ID 8FBB). It expects the 4096-byte option ROM
+(SHA-1 a052f4047a62404ebf2ec593163afcf352365db2, extracted as described in
+5.1) at `roms/scsi/mylex/ibm_raid_bios_1.05.bin`.
+
+- Each fixed disk on the card's SCSI bus appears as one system drive (up to
+  8). No striping, mirroring or parity, and no stored configuration.
+- Commands: Enquiry (old), system drive size, read/write (plain and
+  scatter/gather, old opcodes), flush, device state (old), direct CDB.
+  Anything else returns status 0105h and is logged.
+- Tested only outside the emulator: the C file passes a stub harness
+  covering every command (with ASan/UBSan), and the protocol was checked
+  against the real ROM as described in 5.2. It has **not** been built into
+  or run inside 86Box, and no guest OS driver has been tried.
+- Known gaps: the configuration commands DACMCF needs, the layout of the
+  old device-state reply (inferred from the Linux translation helper), and
+  whether the ADF's adapter ID 8F6C variant needs a different ROM.

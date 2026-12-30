@@ -35,6 +35,7 @@ add_library(scsi OBJECT
     scsi_pcscsi.c
     scsi_ql1xxx.c
     scsi_spock.c
+    scsi_dac960.c
     scsi_t128.c
 )
 
