@@ -21,6 +21,8 @@ socket's status, a card's name in its attribute memory, its station address.
             and in again, it does so again
     both    a card in B while A has one; `net connect 5`
     reset   `reset hard` keeps the cards that were asked for last
+    resets  `reset hard` again and again, the cards put in while the machine
+            runs just before it, with each kind of card in A and in B
     out     both out; taking a card out of an empty socket is no error
     errors  each one, on this machine and on one with no controller
     config  86box.cfg still has `vde` and its switch for both sockets, and no
@@ -328,6 +330,26 @@ def run(g, other, report):
     mac = g.el3_start(0)
     report("reset", cards == ["3c589d", "3c589d"] and g.present(1) and mac == "00:20:af:" + MAC2,
            "after it: %s, A's address %s" % (", ".join(cards), mac))
+
+    lost = []
+    pairs = [("apa1460", "3c589d"), ("3c589d", "apa1460"), ("te100pc16", "3c589d"), ("3c589d", "te100pc16"),
+             ("3c589d", "3c589d")]
+    for pair in pairs:
+        for s, card in enumerate(pair):
+            ask("pccard remove " + "ab"[s])
+            if not g.wait_card(s, "none", 1.0):
+                lost.append("%s never emptied" % "AB"[s])
+            ask("pccard insert %s %s" % ("ab"[s], card))
+            if not g.wait_card(s, card):
+                lost.append("%s never went into %s" % (card, "AB"[s]))
+            g.power(s)
+        for _ in range(2):
+            ask("reset hard")
+            boot(g.m, BANNER)
+            now = tuple(g.panel(s)["card"] for s in (0, 1))
+            if now != pair or not g.present(0) or not g.present(1):
+                lost.append("%s and %s became %s and %s" % (pair + now))
+    report("resets", not lost, "; ".join(lost) or "%d, the cards still there" % (2 * len(pairs)))
 
     said = [ask("pccard remove " + s)["card"] for s in "ab"]
     gone = g.wait_card(0, "none", 1.0) and g.wait_card(1, "none", 1.0) and not g.present(0) and not g.present(1)
