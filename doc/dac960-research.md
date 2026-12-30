@@ -179,22 +179,35 @@ The IBM-branded cards use ID 8FBB (Passplay, firmware 1.6x-1.99, no INT 13
 or IML boot support) and 8F82 (Cheetah, firmware 2.xx). IBM and Mylex
 firmware are not interchangeable on real hardware.
 
-No open-source driver covers the MCA register layout. The 32-port window is
-the same size as the EISA mailbox block, so it is probably the same layout,
-but that is a guess. `DMC960.SYS` (3650 bytes) and `IBMRAID.SYS` are small
-enough to disassemble and settle it.
+No open-source driver covers the MCA register layout, and it is **not** the
+EISA layout. A first pass over `DMC960.SYS` (3650 bytes, `ndisasm -b 16`)
+shows it reading POS through ports 96h/100h-105h and then touching only I/O
+base+4, +5 and +7 (doorbell-style read/modify/write sequences). The 13-byte
+mailbox is never written through I/O ports, so it presumably lives in the
+8 KB memory window the ADF assigns. A full disassembly of `DMC960.SYS`,
+`IBMRAID.SYS` and the 4 KB BIOS ROM is the next step and is small work.
 
 Reference diskettes: the ADF format is plain text and both ADFs are in hand,
 so 86Box's MCA setup needs nothing further.
 
-### 5.3 Revised recommendation
+### 5.3 Priorities (per project owner, 2026-12-30)
 
-1. **PCI DAC960P, 1069:0001, firmware 2.x command set**, because its option
-   ROM is the one actually available. Report firmware 2.73 in Enquiry so the
-   Linux driver accepts it. DOS: BIOS plus `DACDRVR.SYS`; NT 4: in-box
-   `dac960nt.sys` or the kit driver; configuration with DACCF 4.71.
-2. PCI 1069:0002 (firmware 3.x) once its BIOS is found.
-3. MCA DAC960M for the PS/2, after disassembling the DOS driver.
+MCA and EISA come first; PCI is secondary. No ISA DAC960 was found in any
+Mylex document or driver: the 1995 release notes list only EISA (DAC960-1/2,
+-3, -5, DAC960E), PCI (DAC960P), Micro Channel and SCSI-to-SCSI models.
+
+1. **EISA DAC960 / DAC960E.** Best documented of the two: NetBSD
+   `mlx_eisa.c` gives the registers, BIOS 1.19 and firmware 2.14/2.16 are in
+   hand, and DACCF 4.71 plus the DOS drivers support it. Old-style opcodes
+   (section 3.3). Missing: the EISA `.CFG` file.
+2. **MCA DAC960M** for the PS/2. ADF, drivers, config utility and an
+   IBM-branded BIOS are in hand; the register layout must be recovered by
+   disassembly first.
+3. **PCI DAC960P (1069:0001)**, whose option ROM is available. Report
+   firmware 2.73 in Enquiry so the Linux driver accepts it.
+
+Guest support: Linux and the BSDs only drive the PCI cards (NetBSD also
+EISA). DOS, OS/2, NT 3.x and NetWare have EISA and MCA drivers.
 
 ### 5.4 Still missing
 
@@ -208,7 +221,7 @@ so 86Box's MCA setup needs nothing further.
 2. A Mylex-branded DAC960M BIOS. Only IBM-branded ROMs were found.
 3. An OS/2 driver for the PCI cards (`DAC960.ADD`). MCA OS/2 drivers are in
    hand.
-4. The EISA `.CFG` file, if the EISA card is ever wanted.
+4. The EISA `.CFG` file (`!MLX007x.CFG`); not in any kit found so far.
 5. Mylex's original command-set documentation.
 6. Launch dates and model history remain unverified.
 
