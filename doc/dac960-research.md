@@ -17,13 +17,13 @@ differ only in how the mailbox registers are reached.
 | DAC960P (single flash, fw 2.x) | PCI | 1069:0001 **[src]** | Same registers as PD, but *old* opcodes and structure layouts **[src]** | Linux needs fw 2.73+. |
 | DAC960PD / PL / PU / P (dual flash, fw 3.x) | PCI | 1069:0002 **[src]** | "v3" / Linux "PD": BAR0 = I/O, 0x80 bytes **[src]** | Linux needs fw 3.51-0-04+. |
 | DAC960PG | PCI | 1069:0010 **[src]** | "v4", memory mapped | 1997-ish, out of scope. |
-| DAC960M | MCA | **[unverified]** | unknown, no open driver found | Sold by IBM as a Streaming RAID Adapter/A **[unverified]**. |
+| DAC960M | MCA | Adapter ID 8F6C (IBM variants 8FBB, 8F82), see 5.2 | 32 I/O ports, layout not yet confirmed | For the IBM PS/2. No open driver; DOS, OS/2, NT 3.1 and NetWare binaries found. |
 
 Hardware, all **[unverified]**: Intel i960 CPU, one NCR 53C7xx SCSI chip per
 channel, 2-32 MB DRAM cache, firmware in flash. A search snippet of a 1999
 linux-scsi post describes an early board as "i960 25 MHz, three Symbios 53c720".
 
-Recommendation: target **DAC960PD (1069:0002)** first, because Linux, FreeBSD
+Initial recommendation (superseded by 5.3): target **DAC960PD (1069:0002)** first, because Linux, FreeBSD
 and NetBSD all drive it and document it completely, then add the DAC960E EISA
 front end (this tree already has EISA plumbing, see `src/scsi/scsi_aha1740.c`)
 and the old-opcode DAC960P variant. The command back end is shared.
@@ -126,34 +126,91 @@ the open drivers.
 - CD-ROM and tape on the card are reached through DCDB passthrough, which
   maps directly onto `scsi_device_command_phase0/1`.
 
-## 5. What is still missing (needs someone with web access or hardware)
+## 5. Materials located (second pass, with open network access)
 
-The sandbox this research ran in could only reach GitHub, so none of the
-following could be downloaded or checked. Nothing Mylex is present in the
-86Box `roms` repository.
+Nothing below is committed to this repository; these are third-party
+binaries. `doc/dac960-fetch-references.sh` re-downloads all of it. SHA-1 values
+are of the files as downloaded on 2026-12-30.
 
-1. **Option ROM dumps** (essential for booting): DAC960E BIOS EPROM;
-   DAC960P/PD BIOS (shipped as a flash image next to the firmware image).
-   Record board revision, BIOS version and firmware version with each dump.
-2. **EISA configuration file** `!MLX007x.CFG` and overlay from the DAC960E
-   configuration diskette.
-3. **DOS utilities** for testing: DACCF (configuration), the flash utility,
-   DACMON/DACADM, plus driver disks (DOS ASPI, NetWare, OS/2, SCO, NT).
-4. **Manuals**: DAC960 installation guides and the "DACCF Utilities
-   Installation Guide and User Manual". Search results reported these leads
-   (not opened):
-   - `https://www.mrynet.com/FTP/Hardware/mylex/` (mirror of Mylex files,
-     includes `z/FWPD351.DOC`, the 3.51 firmware release notes)
-   - `https://archive.org/download/manualsonline-id-9b32dc43-6440-4288-840b-5e27aa408aa9/9b32dc43-6440-4288-840b-5e27aa408aa9.pdf`
-     (PCI Disk Array Controller Drivers guide, Mylex P/N 775079-01)
-   - `https://www.manualslib.com/manual/658909/Mylex-Dac960pg.html`
-   - Wayback Machine copies of `ftp.mylex.com` and `www.mylex.com`
-5. **A real card, if available**: PCI config space dump (`lspci -xxx`), the
-   contents of BAR1, the EISA configuration bytes listed in 3.2, and the
-   Linux/NetBSD boot messages.
-6. **The original Mylex developer documentation** for the command set, if it
-   survives anywhere. The open drivers were written from it but only cover
-   what an OS driver uses.
+| What | Where | SHA-1 |
+|---|---|---|
+| Dell DAC960PL firmware 2.38 + flash utility (`Fwpl.238`, `Dac960fl.exe` V3.04) | archive.org item `dell-r18454`, `XLR-238.zip` | 9aa85b629bda5ae02fa89d4e81bd40806d278efb |
+| DACCF 4.71 config utility, DACD diagnostics, DOS drivers (`DACDRVR.SYS`, `ASPIDAC.SYS`, `DAFCDA.SYS`), `DAC960FL` 4.10 | ardent-tool.com `RAID/daccf471.exe` | 5704e695a840435fe7e5a8af53b18dc79049575f |
+| EISA upgrade kit: firmware 2.14/2.16, EISA BIOS 1.19 (`dacbios.119`), release notes | ardent-tool.com `RAID/dacupgd2-exe.zip` | ace7dc095231bf6f1e19c80c7f3573adee305c5d |
+| **DAC960M diskette M-1**: `@8F6C.ADF`, `DACMCF.EXE` config utility, DOS/OS2/NT 3.1/NetWare drivers | ardent-tool.com `RAID/dacmcam1.exe` | d36362e63e81b7f5fe57e73da6c139d1dd6965a0 |
+| IBM RAID option diskettes 1 and 2 v2.31 (`@8F82.ADF`, `RAIDCF34.EXE`, DOS/OS2/NT 3.5/NetWare drivers) | ardent-tool.com `disks/4227110.zip`, `disks/4227111.zip` | 3beb85ab494869261668d3c230ef543eb11a1363, 836b45cbd3f3756ecd3104f73c1504c350090991 |
+| IBM Server 95 RAID adapter flash diskettes, firmware 1.61/1.62/1.63/1.99 | ardent-tool.com `disks/raid161a.zip` ... `raid199a.zip` | raid199a: 3349dfda23300f0061caf2ce2189505e465c4b4f |
+| ADFs `@8F6C.ADF` (Mylex DAC960M), `@8FBB.ADF` (IBM "Passplay") | ardent-tool.com `adapters/adf/` | |
+| Windows 95 miniport `DAC960NT.MPD` | ardent-tool.com `RAID/DAC960_W95.ZIP` | c3f7eced1896fffa559d99ad86d869ce53e04a6b |
+| DACCF Utilities Installation Guide and User Manual (PDF + OCR text) | archive.org item `manualzilla-id-5910560` | f385a60105635eaebb3c20c922ccf7d3e22734e2 |
+| Mylex Solutions Software Kit 3.03 CD (2000): NT4/2000 drivers, PG BIOS 4.10-50, manuals incl. `PCIDRVR.PDF`, `DACPG_PJ.PDF` | archive.org item `mylex-solutions-software-kit-3.03-800106-00-08p4072-2000` | cc22c58fe8e546f4c9b29be85c72569bc0d60f32 |
+| SCO Unix driver kit 1.03 | archive.org item `mylex-dac-960-software-kit-for-sco-unix-v-1.03-1990` | not downloaded |
+| Board photos, chip list, LED codes, POS/ADF notes for DAC960M and IBM Passplay/Cheetah | `https://www.ardent-tool.com/RAID/Passplay.html`, `Cheetah.html` | |
+
+### 5.1 Firmware image format and the option ROMs inside it
+
+Every 128 KB flash image examined has the same layout: an i960 loader at the
+start, then a PKZIP "implode" archive at offset 0x5000 holding one member,
+`DACZ0Z.IMA`. Plain `unzip` extracts it. The x86 option ROM sits at the tail
+of that member and has a valid checksum:
+
+| Flash image | Option ROM inside | Size | SHA-1 of ROM |
+|---|---|---|---|
+| `Fwpl.238` (PCI, Dell) | "DAC960P BIOS", PCIR header **1069:0001**, class 010400 | 8192 | db4e3308c33233c64e5448aa12bf498aefe57429 |
+| `FWMMC.199`, `FWMC.163` (MCA, IBM) | "IBM RAID BIOS" 1.05, May 10 1994 | 4096 | a052f4047a62404ebf2ec593163afcf352365db2 |
+| `fw2.214`, `fw3.214`, `fw5.214`, `fwa.216` (EISA) | "IBM RAID BIOS" 1.06, July 29 1994 (same ROM in all four) | 4096 | d1d29132b0a81410dff29e0c908d8374c184b55e |
+| `dacbios.119` (EISA, separate file) | "DAC960 BIOS Version 1.19 - January 16, 1995", 14336-byte file, not a bare ROM image | | ed3131304ec405931f5fddd02f91ba19ea68a595 |
+
+So a usable PCI option ROM exists today for the 1069:0001 board. This also
+confirms the hardware list on the DAC960M: i960CA-25, two NCR 53C720, 8K
+NVRAM, IBM "Miami" MCA interface chip (per the ardent-tool page).
+
+### 5.2 Micro Channel (PS/2) specifics
+
+From `@8F6C.ADF` (adapter ID 8F6C, 4 POS bytes):
+
+- I/O: 32 ports at x C00h, x = 1,3,5,7,9,B,D,F, selected by POS[3] bits 5-3
+- BIOS ROM: 8 KB window C0000-DE000 in 8 KB steps, POS[0] bits 5-1
+- IRQ 14, 10 or 11: POS[0] bits 7-6 (00, 11, 10)
+- Arbitration level: POS[1] bits 3-0; fairness, data parity and streaming
+  enables also in POS[1]; "INT 13 support" enable in POS[2] bit 7
+
+The IBM-branded cards use ID 8FBB (Passplay, firmware 1.6x-1.99, no INT 13
+or IML boot support) and 8F82 (Cheetah, firmware 2.xx). IBM and Mylex
+firmware are not interchangeable on real hardware.
+
+No open-source driver covers the MCA register layout. The 32-port window is
+the same size as the EISA mailbox block, so it is probably the same layout,
+but that is a guess. `DMC960.SYS` (3650 bytes) and `IBMRAID.SYS` are small
+enough to disassemble and settle it.
+
+Reference diskettes: the ADF format is plain text and both ADFs are in hand,
+so 86Box's MCA setup needs nothing further.
+
+### 5.3 Revised recommendation
+
+1. **PCI DAC960P, 1069:0001, firmware 2.x command set**, because its option
+   ROM is the one actually available. Report firmware 2.73 in Enquiry so the
+   Linux driver accepts it. DOS: BIOS plus `DACDRVR.SYS`; NT 4: in-box
+   `dac960nt.sys` or the kit driver; configuration with DACCF 4.71.
+2. PCI 1069:0002 (firmware 3.x) once its BIOS is found.
+3. MCA DAC960M for the PS/2, after disassembling the DOS driver.
+
+### 5.4 Still missing
+
+1. PCI BIOS and firmware for 1069:0002 (releases 2.73 and 3.51). Search
+   results name `FWPD351.DOC` on `www.mrynet.com/FTP/Hardware/mylex/`, but
+   that site's TLS certificate has expired and it could not be fetched. The
+   Wayback Machine (`web.archive.org`) reset every connection from this
+   sandbox, so archived `ftp.mylex.com` and
+   `https://web.archive.org/web/20031219193118/ftp.isu.edu.tw/pub/Hardware/mylex/`
+   are unchecked.
+2. A Mylex-branded DAC960M BIOS. Only IBM-branded ROMs were found.
+3. An OS/2 driver for the PCI cards (`DAC960.ADD`). MCA OS/2 drivers are in
+   hand.
+4. The EISA `.CFG` file, if the EISA card is ever wanted.
+5. Mylex's original command-set documentation.
+6. Launch dates and model history remain unverified.
 
 ## 6. Reference sources (retrieved and read)
 
