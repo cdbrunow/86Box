@@ -179,13 +179,57 @@ The IBM-branded cards use ID 8FBB (Passplay, firmware 1.6x-1.99, no INT 13
 or IML boot support) and 8F82 (Cheetah, firmware 2.xx). IBM and Mylex
 firmware are not interchangeable on real hardware.
 
-No open-source driver covers the MCA register layout, and it is **not** the
-EISA layout. A first pass over `DMC960.SYS` (3650 bytes, `ndisasm -b 16`)
-shows it reading POS through ports 96h/100h-105h and then touching only I/O
-base+4, +5 and +7 (doorbell-style read/modify/write sequences). The 13-byte
-mailbox is never written through I/O ports, so it presumably lives in the
-8 KB memory window the ADF assigns. A full disassembly of `DMC960.SYS`,
-`IBMRAID.SYS` and the 4 KB BIOS ROM is the next step and is small work.
+#### MCA host interface (recovered by disassembly)
+
+No open-source driver covers the MCA card. The layout below was recovered
+from `DMC960.SYS` (Mylex DOS driver, 3650 bytes) and cross-checked against
+the 4 KB "IBM RAID BIOS 1.05" option ROM; both agree. `DMC960.SYS` accepts
+adapter IDs 8F6C, 8F82 and 8FBB with the same code, so the Mylex and IBM
+cards share this interface. The 1.05 ROM accepts only 8FBB.
+
+POS decoding as the software does it:
+
+- POS[0] bits 5-2: memory window segment = C000h + n * 200h (8 KB steps)
+- POS[0] bits 7-6: IRQ 14 (00), 12 (01), 11 (10), 10 (11). The ADF offers
+  only 14, 11 and 10.
+- POS[2] bit 7: INT 13h support (read only for IDs 8F82 and 8F6C)
+- POS[3] bits 5-3: I/O base = 1C00h + n * 2000h
+
+The 8 KB memory window holds the option ROM in its first 4 KB and shared RAM
+above it. The command mailbox lives in that RAM, not in I/O space:
+
+| Window offset | Use |
+|---|---|
+| 0000-0FFF | Option ROM |
+| 1800-180F | RAM used by the BIOS for its own variables (saved INT 13h vector, I/O base at 180A, IRQ mask at 180D, first drive number at 180C, busy flag at 180E). `DMC960.SYS` reads 180C. |
+| 188D | Written with 02h by the BIOS during its reset handshake |
+| 1890-189C | Command mailbox, 13 bytes. Software waits for byte 1890 to read 00 before writing a new command, so the controller clears it on acceptance. |
+| 189D | Status: command identifier |
+| 189E-189F | Status word |
+
+I/O ports (the arrangement mirrors the IBM SCSI adapter's attention /
+basic-control / basic-status registers):
+
+| Port | Use |
+|---|---|
+| base+4 | Attention, write: D0h = command posted in mailbox, D1h = status acknowledged |
+| base+5 | Control, write: bit 0 interrupt enable, bit 1 always set by software, bit 6 written before reading status (42h or 43h), then restored to 02h or 03h |
+| base+7 | Status, read: bit 1 = command complete, status valid |
+
+Sequence: write mailbox, write D0h to attention; on interrupt (or polling
+bit 1 of base+7) write 42h/43h to control, read base+7, read id and status
+from 189D-189F, write D1h to attention, restore control.
+
+Commands the BIOS and DOS driver issue use the old opcode set: Enquiry 05h,
+Read 02h, Write 03h. Read/write mailbox layout: opcode, id, sector count,
+0, 24-bit LBA (bytes 4-6), system drive (byte 7), 32-bit physical buffer
+address (bytes 8-11). The BIOS presents a fixed geometry of 128 heads and
+32 sectors per track.
+
+Not yet examined: `DACMCF.EXE` (which configuration commands it needs), the
+OS/2 and NT drivers, and what the 4 KB ROM embedded in the EISA firmware
+images actually is (it is labelled "IBM RAID BIOS 1.06" but does not contain
+the same adapter ID checks).
 
 Reference diskettes: the ADF format is plain text and both ADFs are in hand,
 so 86Box's MCA setup needs nothing further.
@@ -201,8 +245,8 @@ Mylex document or driver: the 1995 release notes list only EISA (DAC960-1/2,
    hand, and DACCF 4.71 plus the DOS drivers support it. Old-style opcodes
    (section 3.3). Missing: the EISA `.CFG` file.
 2. **MCA DAC960M** for the PS/2. ADF, drivers, config utility and an
-   IBM-branded BIOS are in hand; the register layout must be recovered by
-   disassembly first.
+   IBM-branded BIOS are in hand, and the register layout is now known
+   (section 5.2).
 3. **PCI DAC960P (1069:0001)**, whose option ROM is available. Report
    firmware 2.73 in Enquiry so the Linux driver accepts it.
 
