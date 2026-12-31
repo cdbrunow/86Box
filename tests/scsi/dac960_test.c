@@ -1219,8 +1219,7 @@ t_rebuild_codes(uint8_t level, int n)
     CHECK(g_sd_state(0) == SD_CRITICAL, "%s: still critical after the source failed", name);
     CHECK(verify_all(0) == 0, "%s: data after the source failed", name);
 
-    /* The same through 16h: it starts, fails in the background, and a
-       09h for the same disk then reports why. */
+    /* The same through 16h: it starts and fails in the background. */
     disk_new(victim, DSZ);
     disks[other].fail_read = 1;
     start_dev(victim, PD_WRONLY);
