@@ -744,6 +744,7 @@ dac960_scan_map(dac960_t *dev)
         dac960_sd_t *sd      = &dev->sd[i];
         uint8_t      missing = 0;
         uint8_t      lost    = 0;
+        uint8_t      redundant;
         uint32_t     arm_min = 0xffffffff;
 
         sd->level = c[1] & 0x7f;
@@ -769,7 +770,7 @@ dac960_scan_map(dac960_t *dev)
                 missing++;
             if ((a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) && dac960_pd(dev, a[4], a[5])[0] &&
                 ((dac960_pd(dev, a[4], a[5])[3] == PD_DEAD) || (dac960_pd(dev, a[4], a[5])[3] == PD_WRONLY)))
-                lost = 1;
+                lost++;
             if (arm->size < arm_min)
                 arm_min = arm->size;
         }
@@ -786,23 +787,25 @@ dac960_scan_map(dac960_t *dev)
         else
             sd->size = arm_min * sd->narms;
 
+        redundant = ((sd->level == 1) || (sd->level == 5)) && (sd->narms >= 2);
         if ((missing == 0) && (sd->size != 0))
             sd->state = SD_ONLINE;
-        else if ((missing == 1) && (sd->size != 0) && ((sd->level == 1) || (sd->level == 5)) && (sd->narms >= 2))
+        else if ((missing == 1) && (sd->size != 0) && redundant)
             sd->state = SD_CRITICAL;
         else
             sd->state = SD_OFFLINE;
 
-        /* A drive that went offline because a member's contents are gone
-           (dead, or write-only while it is rebuilt for another drive) has
-           lost data, and stays offline when its disks are all back: a
-           RAID 0 drive on a disk rebuilt for a mirror would otherwise come
-           back with that disk's share of it blank. The state byte keeps
-           the fact in the stored configuration until the drive is deleted
-           and created again (see dac960_cmd_write_config). */
+        /* A drive that went offline because more members' contents are
+           gone (dead, or write-only while rebuilt for another drive) than
+           its level can stand has lost data, and stays offline when its
+           disks are all back: a RAID 0 drive on a disk rebuilt for a mirror
+           would otherwise come back with that disk's share of it blank.
+           A member that is only not answering for now loses nothing. The
+           state byte keeps the fact in the stored configuration until the
+           drive is deleted and created again (see dac960_cmd_write_config). */
         if (c[0] == SD_OFFLINE)
             sd->state = SD_OFFLINE;
-        else if ((sd->state == SD_OFFLINE) && lost) {
+        else if ((sd->state == SD_OFFLINE) && (lost > redundant)) {
             c[0]    = SD_OFFLINE;
             changed = 1;
         }

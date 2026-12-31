@@ -1021,6 +1021,30 @@ t_raid0_disk_replaced(void)
     printf("ok   RAID 0 disk replaced\n");
 }
 
+/* A member that stops answering for a while, while another is dead: the
+   drive is offline meanwhile, but nothing on the answering-again disk was
+   lost, so the drive comes back critical with its data. */
+static void
+t_member_not_answering(uint8_t level, int n)
+{
+    const char   *name = level_name(level, n);
+    const uint8_t dead = ids7[n - 1];
+    const uint8_t mute = ids7[0];
+
+    setup_drive(level, n);
+    disks[dead].present = 0;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: critical", name);
+    disks[mute].fail = 1;
+    CHECK(g_sd_state(0) == SD_OFFLINE, "%s: offline while a member does not answer", name);
+    disks[mute].fail = 0;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: drive %02x once the member answers again, not critical", name,
+          g_sd_state(0));
+    CHECK(verify_all(0) == 0, "%s: data once the member answers again", name);
+    restart();
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: drive %02x after a restart, not critical", name, g_sd_state(0));
+    printf("ok   %s, a member not answering for a while\n", name);
+}
+
 static void
 t_hot_spare(void)
 {
@@ -1453,6 +1477,8 @@ main(int argc, char **argv)
     t_shared_raid0(5, 3);
     t_shared_raid0(1, 2);
     t_raid0_disk_replaced();
+    t_member_not_answering(5, 3);
+    t_member_not_answering(1, 2);
     t_hot_spare();
     t_restart();
     t_nvr(rounds);
