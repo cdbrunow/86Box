@@ -694,10 +694,10 @@ scsi_disk_read_error(scsi_disk_t *dev)
     scsi_disk_sense_key = SENSE_MEDIUM_ERROR;
     scsi_disk_asc       = ASC_UNRECOVERED_READ_ERROR;
     scsi_disk_ascq      = 0;
-    scsi_disk_info      =  (dev->sector_pos >> 24)        |
-                          ((dev->sector_pos >> 16) <<  8) |
-                          ((dev->sector_pos >> 8)  << 16) |
-                          ( dev->sector_pos        << 24);
+    scsi_disk_info      =  (dev->sector_pos >> 24)                 |
+                          (((dev->sector_pos >> 16) & 0xff) <<  8) |
+                          (((dev->sector_pos >> 8)  & 0xff) << 16) |
+                          ( dev->sector_pos                 << 24);
     scsi_disk_cmd_error(dev);
 }
 

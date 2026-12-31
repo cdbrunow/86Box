@@ -34,6 +34,7 @@ on three SCSI cards (an AHA-1542CF, an AHA-1640 and IBM's in PS/2s):
     defects    READ DEFECT DATA: the moved sectors, in each of three forms; none
                from the factory
     detach     `hdd detach` and `hdd attach`: a whole disk again
+    number     a sector past 65,535 is told by its own number
 
 on the ESDI disk of a PS/2 Model 55 SX, through its BIOS:
 
@@ -74,6 +75,8 @@ from serial_cut_smoke import write_config  # noqa: E402
 
 GEOMETRY = (32, 8, 64)  # sectors, heads, cylinders: 16,384 sectors
 ESDI = (26, 6, 762)
+BIG = (63, 16, 1024)
+FAR = 0x8C6B0  # each of its bytes has bits that the one above hasn't
 BAD, BAD2, WEAK = 1000, 1003, 1010
 HEALTH = """# what is wrong with this disk
 attr 5 10 64
@@ -346,6 +349,18 @@ def run_scsi(g, name, n, image, report):
     g.attach(n, 0, GEOMETRY, image)
     got = [g.do(0, scsi.TUR), g.do(0, scsi.rw(0x28, 996, 8), 4096)]
     report(name + " detach", got == [scsi.ATTENTION, scsi.WELL], got)
+
+    big = os.path.join(os.path.dirname(image), "big.img")
+    with open(big, "wb") as f:
+        f.truncate(math.prod(BIG) * 512)
+    with open(big + ".health", "w") as f:
+        f.write("bad %d\n" % FAR)
+    g.ask("hdd detach %d" % n)
+    g.attach(n, 0, BIG, big)
+    g.ask("hdd health %d %s.health" % (n, big))
+    g.do(0, scsi.TUR)
+    got = timed(scsi.rw(0x28, FAR, 1), 512)
+    report(name + " number", medium(got, FAR), got)
 
 
 OTHERS = {"int13": ("valuepoint433", "i486dx", "33333333", "1", "internal"),
