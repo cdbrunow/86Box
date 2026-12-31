@@ -177,6 +177,26 @@ the errors, a hard reset, the drive's sound and `86box.cfg` are checked too. It
 needs `nasm`, the ROM set and a build with automation:
 `python3 tests/scsi/hdd_attach_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# Mylex DAC960M RAID controller
+
+Build `dac960_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^dac960$' --output-on-failure`, or build it on its
+own with `cmake -S tests/scsi/dac960 -B build-dac960`. `scsi/dac960_test.c`
+includes `src/scsi/scsi_dac960.c` and links it against fake guest memory,
+timers, NVR directory and SCSI disks, under ASan and UBSan where the compiler
+has them (`-D DAC960_TEST_SANITIZE=OFF` turns them off). Commands go through
+the mailbox and doorbells as a host sends them. It checks random I/O against
+shadow copies at RAID 0, 1 (two disks and the hybrid form) and 5, the parity
+and mirrors on the images, degraded operation, a stale disk staying dead,
+background rebuilds with I/O going on, a second disk lost or dying during a
+rebuild (the rebuild fails, the disk stays dead and the drive offline), a
+RAID 0 drive kept offline after a shared disk is rebuilt until it is
+recreated, hot-spare takeover, restarts, short, long and corrupt NVR files,
+arms of unequal size, a full completion queue, a short direct-CDB write, and
+random configurations and mailboxes. `dac960_tests [seed [rounds]]` picks the
+random seed and the number of fuzz rounds (1 and 20 by default). It does not
+run the card's option ROM or any guest software.
+
 # PC Cards from automation
 
 `pcmcia/pccard_smoke.py` checks automation's `pccard` and a socket's `vde`: a
