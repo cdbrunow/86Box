@@ -47,6 +47,7 @@
 #include <86box/scsi_pcscsi.h>
 #include <86box/scsi_qlogic.h>
 #include <86box/scsi_spock.h>
+#include <86box/scsi_dac960.h>
 #include <86box/scsi_pc98.h>
 #include <86box/mem.h>
 #include <86box/usb.h>
@@ -102,6 +103,7 @@ static SCSI_CARD scsi_cards[] = {
     { &buslogic_640a_device,     },
     { &spock_device,             },
     { &tribble_device,           },
+    { &dac960m_ibm_device,       },
     { &ncr53c90a_mca_device,     },
     { &scsi_rt1000mc_device,     },
     { &scsi_t228_device,         },
