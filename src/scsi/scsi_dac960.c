@@ -420,10 +420,18 @@ dac960_scsi(dac960_t *dev, uint8_t id, uint8_t *cdb, dac960_xfer_t *x,
             else if (buf != NULL)
                 memcpy(buf, sd->sc->temp_buffer, n);
         } else {
+            int32_t got = 0;
+
             if (x != NULL)
-                dac960_guest_copy(x, sd->sc->temp_buffer, n, 0);
-            else if (buf != NULL)
+                got = (int32_t) dac960_guest_copy(x, sd->sc->temp_buffer, n, 0);
+            else if (buf != NULL) {
                 memcpy(sd->sc->temp_buffer, buf, n);
+                got = n;
+            }
+            /* The device writes all it asked for. Whatever the host did
+               not send is zeros, not what the buffer held before. */
+            if (got < sd->buffer_length)
+                memset(sd->sc->temp_buffer + got, 0x00, sd->buffer_length - got);
         }
 
         scsi_device_command_phase1(sd);
