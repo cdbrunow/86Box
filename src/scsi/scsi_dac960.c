@@ -319,6 +319,7 @@ dac960_cmd_enquiry_old(dac960_t *dev, uint32_t addr)
         enq[6 + (i * 4)] = (dev->sys_size[i] >> 16) & 0xff;
         enq[7 + (i * 4)] = (dev->sys_size[i] >> 24) & 0xff;
     }
+    enq[39] = 32; /* free state-change entries; DACMCF refuses to run below 14 */
     enq[40] = 99; /* firmware minor */
     enq[41] = 1;  /* firmware major */
     enq[43] = DAC_QUEUE_LEN / 2; /* maximum concurrent commands */
@@ -525,7 +526,9 @@ dac960_execute(dac960_t *dev)
             break;
     }
 
-    dac960_log("DAC960: opcode %02X id %02X -> status %04X\n", mbox[0], mbox[1], status);
+    dac960_log("DAC960: mailbox %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X -> status %04X\n",
+               mbox[0], mbox[1], mbox[2], mbox[3], mbox[4], mbox[5], mbox[6], mbox[7], mbox[8], mbox[9],
+               mbox[10], mbox[11], mbox[12], status);
     dac960_complete(dev, mbox[1], status);
 }
 
@@ -548,6 +551,8 @@ dac960_io_write(uint16_t port, uint8_t val, void *priv)
                 dac960_update_irq(dev);
                 if (dev->q_count > 0)
                     timer_on_auto(&dev->timer, DAC_DELAY_US);
+            } else {
+                dac960_log("DAC960: unknown attention code %02X\n", val);
             }
             break;
 
@@ -576,6 +581,7 @@ dac960_io_read(uint16_t port, void *priv)
             ret = dev->status;
             break;
         default:
+            dac960_log("DAC960: read of unknown register %02X\n", port & 0x1f);
             break;
     }
 

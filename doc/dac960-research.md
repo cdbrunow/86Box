@@ -296,20 +296,52 @@ drivers are 2-clause BSD. Structure layouts can be reimplemented from either.
 
 ## 7. Implementation status
 
-`src/scsi/scsi_dac960.c` is a first cut of the Micro Channel card
-(`dac960m_ibm`, adapter ID 8FBB). It expects the 4096-byte option ROM
-(SHA-1 a052f4047a62404ebf2ec593163afcf352365db2, extracted as described in
-5.1) at `roms/scsi/mylex/ibm_raid_bios_1.05.bin`.
+`src/scsi/scsi_dac960.c` emulates the Micro Channel card (`dac960m_ibm`,
+adapter ID 8FBB). It expects the 4096-byte option ROM (SHA-1
+a052f4047a62404ebf2ec593163afcf352365db2, extracted as described in 5.1) at
+`roms/scsi/mylex/ibm_raid_bios_1.05.bin`.
 
 - Each fixed disk on the card's SCSI bus appears as one system drive (up to
-  8). No striping, mirroring or parity, and no stored configuration.
+  8). No striping, mirroring or parity, and no stored configuration yet.
 - Commands: Enquiry (old), system drive size, read/write (plain and
   scatter/gather, old opcodes), flush, device state (old), direct CDB.
   Anything else returns status 0105h and is logged.
-- Tested only outside the emulator: the C file passes a stub harness
-  covering every command (with ASan/UBSan), and the protocol was checked
-  against the real ROM as described in 5.2. It has **not** been built into
-  or run inside 86Box, and no guest OS driver has been tried.
-- Known gaps: the configuration commands DACMCF needs, the layout of the
-  old device-state reply (inferred from the Linux translation helper), and
-  whether the ADF's adapter ID 8F6C variant needs a different ROM.
+
+### 7.1 What has been tested (2026-12-31)
+
+Built into 86Box (Release, Qt offscreen, `-DAUTOMATION=ON`) and driven
+through the automation socket on an emulated **IBM PS/2 Model 80 (type 2)**,
+386DX-20, 4 MB, one 64 MB SCSI disk at ID 1:
+
+| Test | Result |
+|---|---|
+| Reference diskette 1.12 with `@8FBB.ADF` added, automatic configuration | Completes; card enabled, IRQ 14, window DE000h, I/O 1C00h |
+| Option ROM at POST | Prints "1.05 - May 10, 1994", firmware "1.99", 1 drive |
+| IBM DOS 5.00 from floppy, BIOS only | Drive visible; FDISK creates and activates a partition |
+| FreeDOS 1.3 from floppy | `format c: /s /u` with full surface scan of 126944 sectors, no errors |
+| Boot from the RAID drive, no floppy | Works (see note) |
+| IBM DOS 5 with `DMC960.SYS` and `RAIDASPI.SYS` in CONFIG.SYS | Both load; file copy to C: verified |
+| `DACMCF.EXE` configuration utility | Starts, then stops with "Fatal error": needs opcode 3Dh |
+
+Note on booting: the boot record FreeDOS FDISK writes takes the drive number
+from DL, and the Model 80 BIOS enters it with DL=0, so it fails with "read
+error". A boot record that takes the drive from the partition entry, as IBM
+and Microsoft ones do, boots normally. This is not a card issue.
+
+Findings from DACMCF (disassembled at image offset 6346h): it reads POS
+through ports 96h/102h/105h, checks the ROM signature in the window, then
+sends Enquiry and requires byte 39 of the reply (free state-change entries)
+to be at least 14. Its next command is 3Dh, which matches Linux's
+"ReadConfig2".
+
+### 7.2 Not done yet
+
+- Configuration commands (3Dh/3Ch Config2, 4Eh/4Fh configuration, and
+  whatever DACMCF sends after them), with the configuration stored in an NVR
+  file.
+- Real arrays: mapping system drives onto several disks (RAID 0, 1, 5).
+- OS/2, NT 3.1 and NetWare drivers have not been tried.
+- The old device-state reply layout is still inferred, not confirmed.
+- EISA and PCI front ends.
+- The stub harness and automation scripts used for testing are not in the
+  repository.
