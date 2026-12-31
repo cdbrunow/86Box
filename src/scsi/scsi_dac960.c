@@ -195,6 +195,7 @@ typedef struct dac960_t {
     uint8_t q_head;
     uint8_t q_count;
     uint8_t q_armed;
+    uint8_t mbox_held; /* a command waits in the mailbox for a free slot */
 
     /* Time each disk has spent on the command being executed. */
     double disk_us[SCSI_ID_MAX];
@@ -241,6 +242,7 @@ dac960_log(const char *fmt, ...)
 #endif
 
 static void dac960_scan(dac960_t *dev);
+static void dac960_execute(dac960_t *dev);
 
 static void
 dac960_update_irq(dac960_t *dev)
@@ -274,6 +276,12 @@ dac960_post_next(dac960_t *dev)
     dev->status |= STAT_COMPLETE;
     dev->irq_pending = 1;
     dac960_update_irq(dev);
+
+    /* A slot is free again: take the command that was left waiting. */
+    if (dev->mbox_held) {
+        dev->mbox_held = 0;
+        dac960_execute(dev);
+    }
 }
 
 /* Start the clock on the oldest queued completion. They are timed one
@@ -1456,9 +1464,15 @@ dac960_io_write(uint16_t port, uint8_t val, void *priv)
 
     switch (port & 0x1f) {
         case REG_ATTENTION:
-            if (val == ATTN_NEW_COMMAND)
-                dac960_execute(dev);
-            else if (val == ATTN_STATUS_ACK) {
+            if (val == ATTN_NEW_COMMAND) {
+                /* With every completion slot taken, the command stays in
+                   the mailbox, whose first byte the host sees as busy,
+                   until a status has gone out. */
+                if (dev->q_count >= DAC_QUEUE_LEN)
+                    dev->mbox_held = 1;
+                else
+                    dac960_execute(dev);
+            } else if (val == ATTN_STATUS_ACK) {
                 /* Also the tail of the BIOS start-up handshake: it sets
                    this bit and waits for the firmware to clear it. */
                 dev->ram[RAM_HANDSHAKE] &= ~0x02;
@@ -1539,10 +1553,11 @@ dac960_soft_reset(dac960_t *dev)
     dev->control     = 0x00;
     dev->status      = 0x00;
     dev->irq_pending = 0;
-    dev->q_head  = 0;
-    dev->q_count = 0;
-    dev->q_armed = 0;
-    dev->nsys    = 0;
+    dev->q_head      = 0;
+    dev->q_count     = 0;
+    dev->q_armed     = 0;
+    dev->mbox_held   = 0;
+    dev->nsys        = 0;
     memset(dev->ram, 0x00, sizeof(dev->ram));
     timer_disable(&dev->timer);
     dac960_update_irq(dev);
