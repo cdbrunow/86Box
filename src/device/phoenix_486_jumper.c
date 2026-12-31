@@ -27,6 +27,7 @@
 #include <86box/io.h>
 #include <86box/device.h>
 #include <86box/chipset.h>
+#include <86box/video.h>
 #include <86box/plat_unused.h>
 
 /*
@@ -38,6 +39,14 @@
     Bit 2 = ????;
     Bit 1 = ????;
     Bit 0 = ????.
+*/
+
+/*
+    PB450 bit meanings (PHOENIX_JUMPER_PCI):
+    Bit 7 = ???? (if 1 BIOS doesn't POST)
+    Bit 6 = ???? (if 1 BIOS doesn't use the super I/O chip)
+    Bit 4 = Graphics card: 1 = standalone, 0 = on-board: with 0 the BIOS puts
+            the on-board chip's video BIOS at C0000h, over a card's own
 */
 
 /*
@@ -104,13 +113,20 @@ phoenix_486_jumper_log(const char *fmt, ...)
 #    define phoenix_486_jumper_log(fmt, ...)
 #endif
 
+/* The bit by which PHOENIX_JUMPER_PCI's BIOS leaves a card's video BIOS be. */
+static uint8_t
+phoenix_486_jumper_pci_video(void)
+{
+    return (gfxcard[0] == VID_INTERNAL) ? 0x00 : 0x10;
+}
+
 static void
 phoenix_486_jumper_write(UNUSED(uint16_t addr), uint8_t val, void *priv)
 {
     phoenix_486_jumper_t *dev = (phoenix_486_jumper_t *) priv;
     phoenix_486_jumper_log("Phoenix 486 Jumper: Write %02x\n", val);
     if (dev->type == PHOENIX_JUMPER_PCI)
-        dev->jumper = val & 0xbf;
+        dev->jumper = (val & 0xbf) | phoenix_486_jumper_pci_video();
     else if (dev->type == PHOENIX_JUMPER_PB600) /* PB600 */
         dev->jumper = ((val & 0xbf) | 0x02);
     else if (dev->type == PHOENIX_JUMPER_MONSOON) { /* Intel Monsoon */
@@ -140,7 +156,7 @@ phoenix_486_jumper_reset(void *priv)
     phoenix_486_jumper_t *dev = (phoenix_486_jumper_t *) priv;
 
     if (dev->type == PHOENIX_JUMPER_PCI)
-        dev->jumper = 0x00;
+        dev->jumper = phoenix_486_jumper_pci_video();
     else if (dev->type == PHOENIX_JUMPER_PB600) /* PB600 */
         dev->jumper = 0x02;
     else if (dev->type == PHOENIX_JUMPER_MONSOON) { /* Intel Monsoon */
