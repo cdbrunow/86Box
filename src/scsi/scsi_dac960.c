@@ -107,7 +107,8 @@
 #define DAC_MAX_SYSDRIVES 8
 #define DAC_QUEUE_LEN     16
 #define DAC_CHUNK_SECTORS 128
-#define DAC_DELAY_US      200.0
+#define DAC_DELAY_US      200.0 /* the card's own overhead per command */
+#define DAC_BUS_US_PER_BYTE 0.1 /* a 10 MB/s Fast/Wide SCSI bus */
 #define DAC_MAX_ARMS      8
 #define DAC_CHANNELS      2
 #define DAC_TARGETS       7
@@ -185,9 +186,14 @@ typedef struct dac960_t {
     struct {
         uint8_t  id;
         uint16_t status;
+        double   delay; /* microseconds from when its clock starts */
     } queue[DAC_QUEUE_LEN];
     uint8_t q_head;
     uint8_t q_count;
+    uint8_t q_armed;
+
+    /* Time each disk has spent on the command being executed. */
+    double disk_us[SCSI_ID_MAX];
 
     uint8_t     bus;
     uint8_t     nsys;
@@ -266,23 +272,60 @@ dac960_post_next(dac960_t *dev)
     dac960_update_irq(dev);
 }
 
+/* Start the clock on the oldest queued completion. They are timed one
+   after another, as if the card worked through its commands in order. */
 static void
-dac960_timer(void *priv)
+dac960_arm(dac960_t *dev)
 {
-    dac960_post_next((dac960_t *) priv);
+    if ((dev->q_count == 0) || dev->q_armed)
+        return;
+
+    dev->q_armed = 1;
+    timer_on_auto(&dev->timer, dev->queue[dev->q_head].delay);
 }
 
 static void
+dac960_timer(void *priv)
+{
+    dac960_t *dev = (dac960_t *) priv;
+
+    dev->q_armed = 0;
+    if (dev->q_count == 0)
+        return;
+
+    if (dev->status & STAT_COMPLETE) {
+        /* The host has not taken the previous status yet. This one is
+           due; it goes out shortly after the acknowledge. */
+        dev->queue[dev->q_head].delay = DAC_DELAY_US;
+        return;
+    }
+
+    dac960_post_next(dev);
+    dac960_arm(dev);
+}
+
+/* Queue a command's completion, to appear after the time its disk work
+   took: the card's own overhead plus the busiest disk, since the disks of
+   an array work side by side. */
+static void
 dac960_complete(dac960_t *dev, uint8_t id, uint16_t status)
 {
+    double busiest = 0.0;
+
+    for (uint8_t i = 0; i < SCSI_ID_MAX; i++) {
+        if (dev->disk_us[i] > busiest)
+            busiest = dev->disk_us[i];
+    }
+
     if (dev->q_count < DAC_QUEUE_LEN) {
         const uint8_t slot      = (dev->q_head + dev->q_count) % DAC_QUEUE_LEN;
         dev->queue[slot].id     = id;
         dev->queue[slot].status = status;
+        dev->queue[slot].delay  = DAC_DELAY_US + busiest;
         dev->q_count++;
     }
 
-    timer_on_auto(&dev->timer, DAC_DELAY_US);
+    dac960_arm(dev);
 }
 
 /* Copy between a host buffer and guest memory, following the transfer's
@@ -331,6 +374,7 @@ dac960_scsi(dac960_t *dev, uint8_t id, uint8_t *cdb, dac960_xfer_t *x,
             uint8_t *buf, int32_t len)
 {
     scsi_device_t *sd;
+    double         period;
 
     if (id >= SCSI_ID_MAX)
         return 0xff;
@@ -342,6 +386,15 @@ dac960_scsi(dac960_t *dev, uint8_t id, uint8_t *cdb, dac960_xfer_t *x,
     sd->buffer_length = (len > 0) ? len : -1;
     scsi_device_identify(sd, cdb[1] >> 5);
     scsi_device_command_phase0(sd, cdb);
+
+    /* What the disk says the operation takes (seek and transfer, from its
+       speed profile), or failing that the time to move the data over a
+       10 MB/s bus. */
+    period = scsi_device_get_callback(sd);
+    if (period > 0.0)
+        dev->disk_us[id] += period;
+    else if (sd->buffer_length > 0)
+        dev->disk_us[id] += ((double) sd->buffer_length) * DAC_BUS_US_PER_BYTE;
 
     if ((sd->phase != SCSI_PHASE_STATUS) && (sd->buffer_length > 0)) {
         int32_t n = sd->buffer_length;
@@ -486,6 +539,10 @@ dac960_sd_io(dac960_t *dev, const dac960_sd_t *sd, uint32_t lba, uint32_t count,
 
     if ((n == 0) || (sd->state == SD_OFFLINE))
         return -1;
+
+    /* A drive that is one disk needs no cutting up. */
+    if (n == 1)
+        return dac960_arm_io(dev, &sd->arm[0], lba, count, buf, write);
 
     while (count > 0) {
         const uint32_t off = lba % DAC_STRIPE;
@@ -1207,6 +1264,7 @@ dac960_execute(dac960_t *dev)
     uint32_t addr;
     uint16_t status;
 
+    memset(dev->disk_us, 0x00, sizeof(dev->disk_us));
     memcpy(mbox, &dev->ram[RAM_MAILBOX], sizeof(mbox));
     /* The host takes a zero opcode byte to mean the mailbox is free. */
     dev->ram[RAM_MAILBOX] = 0x00;
@@ -1296,8 +1354,7 @@ dac960_io_write(uint16_t port, uint8_t val, void *priv)
                 dev->status &= ~STAT_COMPLETE;
                 dev->irq_pending = 0;
                 dac960_update_irq(dev);
-                if (dev->q_count > 0)
-                    timer_on_auto(&dev->timer, DAC_DELAY_US);
+                dac960_arm(dev);
             } else {
                 dac960_log("DAC960: unknown attention code %02X\n", val);
             }
@@ -1371,6 +1428,7 @@ dac960_soft_reset(dac960_t *dev)
     dev->irq_pending = 0;
     dev->q_head  = 0;
     dev->q_count = 0;
+    dev->q_armed = 0;
     dev->nsys    = 0;
     memset(dev->ram, 0x00, sizeof(dev->ram));
     timer_disable(&dev->timer);

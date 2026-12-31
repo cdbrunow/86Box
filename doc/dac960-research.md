@@ -378,6 +378,14 @@ targets 1-3 (bays 5-7), the IBM Server 95 wiring.
   write-only is rebuilt without being asked, which is also how a rebuild
   resumes (from the start) after a power-off. Rewriting the configuration
   restarts a rebuild in progress.
+- Timing: a command completes after the card's own 0.2 ms plus the time
+  its busiest disk spent on it, the disks of an array being taken to work
+  side by side. Each disk's time is what 86Box's disk model reports for the
+  operation (seek and transfer, from the speed profile chosen for that
+  disk), or the time to move the data over a 10 MB/s bus when no profile is
+  set. Completions are timed one after another, as if the card ran its
+  commands in order; real firmware overlaps them, so heavily queued loads
+  come out somewhat slow. Rebuild speed is a fixed 25 MB/s regardless.
 - A hot spare takes over automatically from a dead member of a RAID 1 or
   RAID 5 drive, provided it is large enough, and is rebuilt.
 - Not implemented: bad-block tables, the event log, Config2 settings (DACMCF reports "Change RAID
@@ -432,6 +440,10 @@ Background rebuild, on a 499 MB two-disk mirror made for the purpose:
 | Fail one disk, return it stale, DACMCF Replace drive then Rebuild drive | Progress bar advances 26, 32, 42 ... 96, 100 over about 20 s of emulated time; "Rebuild completed successfully"; host check: halves identical |
 | DACMCF Replace drive on a dead disk that is in no array | Disk becomes a hot spare ("HSP") |
 
+With I/O timing in place and the disks on the "1997, 5400 rpm" profile, the
+386DX-20 boots FreeDOS from the mirror, copies a 79 KB file in 2.6 s and 73
+files (about 1 MB) in 8.0 s of emulated time, and the copies compare equal.
+
 The first OS/2 attempt trapped in the driver. Cause: its interrupt handler
 acknowledges the interrupt through control bit 6 and expects the line to
 drop then; the emulation kept it raised until the status acknowledge. Fixed.
@@ -464,9 +476,4 @@ normally. This is not a card issue.
   RAID mapping (now fixed at 8 KB), and the rebuild rate wired to the
   background rebuild speed. Do not store the settings without honouring
   them.
-- **Later: realistic I/O timing.** Every command completes 200 microseconds
-  of emulated time after it is issued, whatever its size, and the per-disk
-  speed profile 86Box offers (`scsi_device_get_callback`, as the other SCSI
-  controllers use) is ignored. The card is therefore far faster than real
-  hardware.
 - The stub harnesses and automation scripts are not in the repository.
