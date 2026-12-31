@@ -1518,8 +1518,13 @@ dac960_mca_init(const device_t *info)
     dac960_cfg_load(dev);
     dev->irq = -1;
 
-    rom_init(&dev->rom, DAC960M_IBM_ROM, 0xc0000, DAC_ROM_SIZE, DAC_ROM_SIZE - 1, 0,
-             MEM_MAPPING_EXTERNAL);
+    /* The window reads the image straight from rom.rom, so the card can't
+       work without it. */
+    if (rom_init(&dev->rom, DAC960M_IBM_ROM, 0xc0000, DAC_ROM_SIZE, DAC_ROM_SIZE - 1, 0,
+                 MEM_MAPPING_EXTERNAL) != 0) {
+        free(dev);
+        return NULL;
+    }
     mem_mapping_disable(&dev->rom.mapping);
 
     mem_mapping_add(&dev->mapping, 0xc0000, DAC_WINDOW_SIZE,
@@ -1548,6 +1553,7 @@ dac960_close(void *priv)
 
     timer_disable(&dev->timer);
     timer_disable(&dev->rb_timer);
+    free(dev->rom.rom);
     free(priv);
 }
 
