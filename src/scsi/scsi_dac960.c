@@ -12,8 +12,10 @@
  *
  *          The card's own i960 firmware is not run. The host only ever
  *          sees a 13-byte command mailbox, a status word and three
- *          doorbell registers, so that is what is implemented here. See
- *          doc/dac960-research.md for where each fact comes from.
+ *          doorbell registers, so that is what is implemented here. The
+ *          interface was recovered from the Mylex and IBM DOS and OS/2
+ *          drivers, the option ROM and IBM's DACMCF setup utility; the
+ *          research notes are in the pull request that added this file.
  *
  *          Arrays are defined with the card's own setup utility, which
  *          stores a configuration block that is kept in an NVR file. RAID
