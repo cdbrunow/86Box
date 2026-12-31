@@ -864,22 +864,31 @@ dac960_cmd_write_config(dac960_t *dev, uint32_t addr)
     dma_bm_read(addr, dev->cfg, CFG_SIZE, 1);
     dev->cfg_valid = 1;
 
-    /* A drive that has lost data stays offline across a rewrite that
-       keeps it as it was, whatever state byte the utility sends for it:
-       only deleting it and creating it again brings it back. A drive is
-       matched by its definition, not its slot, since deleting another
-       drive moves it. */
-    if (old_valid) {
-        for (uint8_t i = 0; i < MIN(dev->cfg[0], DAC_MAX_SYSDRIVES); i++) {
-            uint8_t *c = &dev->cfg[CFG_SD_OFFSET + (i * CFG_SD_SIZE)];
+    /* A RAID 1 or RAID 5 drive that has lost data stays offline across a
+       rewrite that keeps it as it was, whatever state byte the utility
+       sends for it: only deleting it and creating it again brings it
+       back. A drive is matched by its definition, not its slot, since
+       deleting another drive moves it.
 
-            for (uint8_t j = 0; j < MIN(old[0], DAC_MAX_SYSDRIVES); j++) {
-                const uint8_t *o = &old[CFG_SD_OFFSET + (j * CFG_SD_SIZE)];
+       The mark is the card's own. An FFh that arrives from the host for
+       any other drive is not one: the utility writes back the state it
+       last read, which is FFh for a drive that was merely offline at the
+       time, and that must not keep the drive down for good. */
+    for (uint8_t i = 0; i < MIN(dev->cfg[0], DAC_MAX_SYSDRIVES); i++) {
+        uint8_t *c    = &dev->cfg[CFG_SD_OFFSET + (i * CFG_SD_SIZE)];
+        uint8_t  keep = 0;
 
-                if ((o[0] == SD_OFFLINE) && dac960_sd_same(o, c))
-                    c[0] = SD_OFFLINE;
-            }
+        for (uint8_t j = 0; old_valid && (j < MIN(old[0], DAC_MAX_SYSDRIVES)); j++) {
+            const uint8_t *o = &old[CFG_SD_OFFSET + (j * CFG_SD_SIZE)];
+
+            if ((o[0] == SD_OFFLINE) && dac960_sd_same(o, c))
+                keep = 1;
         }
+
+        if (keep)
+            c[0] = SD_OFFLINE;
+        else if (c[0] == SD_OFFLINE)
+            c[0] = SD_ONLINE;
     }
     dac960_cfg_save(dev);
     dac960_scan(dev);
