@@ -166,6 +166,8 @@ typedef struct dac960_sd_t {
     uint8_t      narms;
     uint8_t      state;
     uint32_t     size; /* usable sectors */
+    uint32_t     used; /* sectors of each arm in use: the shortest arm's
+                          size, rounded down to a stripe unit */
     dac960_arm_t arm[DAC_MAX_ARMS];
 } dac960_sd_t;
 
@@ -699,6 +701,7 @@ dac960_scan_map(dac960_t *dev)
             sd->arm[0].id   = id;
             sd->arm[0].ok   = 1;
             sd->arm[0].size = size;
+            sd->used        = size;
             dev->nsys++;
         }
         return;
@@ -758,6 +761,7 @@ dac960_scan_map(dac960_t *dev)
         if (sd->narms == 0)
             arm_min = 0;
         arm_min -= arm_min % DAC_STRIPE;
+        sd->used = arm_min;
 
         if (sd->level == 5)
             sd->size = (sd->narms >= 3) ? (arm_min * (sd->narms - 1)) : 0;
@@ -909,7 +913,7 @@ dac960_rebuild_next(dac960_t *dev)
                 continue;
             if (!arm->wr)
                 return -1;
-            if (dev->rb_row < (arm->size / DAC_STRIPE))
+            if (dev->rb_row < (sd->used / DAC_STRIPE))
                 return 1;
         }
     }
@@ -961,7 +965,7 @@ dac960_rebuild_step(dac960_t *dev, uint32_t rows)
             /* This row is one slot; its twin holds the same data. */
             const uint32_t twin = ((dev->rb_row * n) + dev->rb_arm) ^ 1;
 
-            if ((twin / n) >= (arm->size / DAC_STRIPE)) {
+            if ((twin / n) >= (sd->used / DAC_STRIPE)) {
                 dev->rb_row++;
                 continue;
             }
@@ -1159,7 +1163,7 @@ dac960_cmd_rebuild_stat(dac960_t *dev, uint32_t addr)
         return STS_INVALID;
     }
 
-    rows = dev->sd[dev->rb_sd].arm[dev->rb_arm].size / DAC_STRIPE;
+    rows = dev->sd[dev->rb_sd].used / DAC_STRIPE;
     dac960_put32(&out[0], dev->rb_sd);
     dac960_put32(&out[4], dev->sd[dev->rb_sd].size);
     dac960_put32(&out[8], (uint32_t) (((uint64_t) dev->sd[dev->rb_sd].size * (rows - dev->rb_row)) / rows));
