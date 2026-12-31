@@ -418,6 +418,37 @@ typedef struct ide_smart_s {
 
 static ide_smart_t ide_smart[IDE_NUM];
 
+/*
+ * The sector of the running command that can't be read (hdd_health.c), by IDE
+ * channel. A drive tries it for a while, busy, before it says so. Not saved,
+ * as the above.
+ */
+typedef struct ide_unreadable_s {
+    uint32_t at;    /* Its place in sector_buffer; IDE_ALL_READABLE for none */
+    uint8_t  tried; /* The drive has given up on it */
+} ide_unreadable_t;
+
+#define IDE_ALL_READABLE 0xffffffff
+
+static ide_unreadable_t ide_unreadable[IDE_NUM];
+
+/* A new command, or the next part of one: look for a sector that can't be read
+   among the count from sector on. */
+static void
+ide_unreadable_find(const ide_t *ide, uint32_t sector, uint32_t count)
+{
+    ide_unreadable_t *u = &ide_unreadable[ide->channel];
+
+    u->at    = IDE_ALL_READABLE;
+    u->tried = 0;
+    if (!ide->cf && count) {
+        const uint32_t good = hdd_health_readable(ide->hdd_num, sector, count);
+
+        if (good < count)
+            u->at = good;
+    }
+}
+
 static void
 ide_async_read_worker(void *priv)
 {
@@ -1070,13 +1101,15 @@ ide_smart_read_data(const ide_t *ide, uint8_t *buf)
     buf[0] = 0x10; /* Data structure revision */
     for (uint32_t i = 0; i < IDE_SMART_ATTR_NUM; i++) {
         uint8_t       *attr = &buf[2 + (i * 12)];
-        const uint64_t raw  = ide_smart_raw(smart, ide_smart_attrs[i].id);
+        uint64_t       raw   = ide_smart_raw(smart, ide_smart_attrs[i].id);
+        uint8_t        value = ide_smart_attrs[i].value;
 
+        (void) hdd_health_attr(ide->hdd_num, ide_smart_attrs[i].id, &value, &raw);
         attr[0] = ide_smart_attrs[i].id;
         attr[1] = ide_smart_attrs[i].flags & 0xff;
         attr[2] = ide_smart_attrs[i].flags >> 8;
-        attr[3] = ide_smart_attrs[i].value; /* Current */
-        attr[4] = ide_smart_attrs[i].value; /* Worst */
+        attr[3] = value; /* Current */
+        attr[4] = value; /* Worst */
         for (int j = 0; j < 6; j++)
             attr[5 + j] = (raw >> (j * 8)) & 0xff;
     }
@@ -1093,6 +1126,23 @@ ide_smart_read_data(const ide_t *ide, uint8_t *buf)
     buf[373] = 10;   /* Extended self-test polling time, in minutes */
 
     ide_smart_checksum(buf);
+}
+
+/* Whether an attribute that foretells a failure is at its threshold. */
+static int
+ide_smart_failing(const ide_t *ide)
+{
+    for (uint32_t i = 0; i < IDE_SMART_ATTR_NUM; i++) {
+        uint8_t  value = ide_smart_attrs[i].value;
+        uint64_t raw;
+
+        if ((ide_smart_attrs[i].flags & 0x01) &&
+            hdd_health_attr(ide->hdd_num, ide_smart_attrs[i].id, &value, &raw) &&
+            (value <= ide_smart_attrs[i].threshold))
+            return 1;
+    }
+
+    return 0;
 }
 
 /* SMART READ ATTRIBUTE THRESHOLDS. */
@@ -1249,8 +1299,8 @@ ide_smart_command(ide_t *ide)
 
         case SMART_RETURN_STATUS:
             /* No threshold exceeded: leave the key in LBA Mid and High.
-               A failing drive would return F4h and 2Ch there. */
-            ide->tf->cylinder = (SMART_HCYL_KEY << 8) | SMART_LCYL_KEY;
+               A failing drive returns F4h and 2Ch there. */
+            ide->tf->cylinder = ide_smart_failing(ide) ? 0x2cf4 : ((SMART_HCYL_KEY << 8) | SMART_LCYL_KEY);
             break;
 
         case SMART_AUTO_OFFLINE:
@@ -3020,6 +3070,7 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
                 case WIN_READ_DMA:
                 case WIN_READ_DMA_ALT:
                     ide->tf->atastat = BSY_STAT;
+                    ide_unreadable_find(ide, 0, 0);
 
                     if (ide->type == IDE_ATAPI)
                         ide->sc->callback = 200.0 * IDE_TIME;
@@ -3118,6 +3169,7 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
                 case WIN_SET_FEATURES: /* Set Features */
                 case WIN_READ_NATIVE_MAX:
                     ide->tf->atastat = BSY_STAT;
+                    ide_unreadable_find(ide, 0, 0);
 
                     if (ide->type == IDE_ATAPI)
                         ide->sc->callback = 200.0 * IDE_TIME;
@@ -3613,6 +3665,46 @@ atapi_error_no_ready(ide_t *ide)
     ide_irq_raise(ide);
 }
 
+/* The next count sectors of the running command are wanted. Returns 1 when one
+   of them can't be read: the first time the drive stays busy for as long as it
+   tries, and *err is left alone; then *err is set, with the registers at that
+   sector. */
+static int
+ide_unreadable_ahead(ide_t *ide, uint32_t count, uint8_t *err)
+{
+    ide_unreadable_t *u = &ide_unreadable[ide->channel];
+
+    if ((u->at < ide->sector_pos) || ((u->at - ide->sector_pos) >= count))
+        return 0;
+
+    if (!u->tried) {
+        u->tried         = 1;
+        ide->tf->atastat = BSY_STAT;
+        ide_set_callback(ide, HDD_RETRY_US);
+        return 1;
+    }
+
+    ide_log("IDE %i: a sector can't be read\n", ide->channel);
+    for (; ide->sector_pos < u->at; ide->sector_pos++) {
+        ide_next_sector(ide);
+        (void) ide_sector_count_dec(ide);
+    }
+    if (ide->lba48 || ide->tf->lba) {
+        /* The registers are apart from the address that was made of them. */
+        ide->tf->sector   = ide->lba_addr & 0xff;
+        ide->tf->cylinder = (ide->lba_addr >> 8) & 0xffff;
+        if (ide->lba48)
+            ide->tf->hob_sector = (ide->lba_addr >> 24) & 0xff;
+        else
+            ide->tf->head = (ide->lba_addr >> 24) & 0x0f;
+    }
+    ide->blockcount = 0;
+    ide_disk_activity(ide, 0, 0);
+    *err = UNC_ERR;
+
+    return 1;
+}
+
 static void
 ide_callback(void *priv)
 {
@@ -3720,13 +3812,18 @@ ide_callback(void *priv)
                     if (!ide_async_read_finish(ide, &ret))
                         ret = ide_read_sectors(ide, ide_get_sector(ide),
                                              ide_sector_chunk(ide), ide->sector_buffer);
+                    ide_unreadable_find(ide, ide_get_sector(ide), ide_sector_chunk(ide));
                 } else if (ide->sector_pos >= 256) {
                     /* A 48-bit command past the 256 sectors the buffer holds. */
                     ide->sector_pos = 0;
                     ret = ide_read_sectors(ide, ide_get_sector(ide),
                                            ide_sector_chunk(ide), ide->sector_buffer);
+                    ide_unreadable_find(ide, ide_get_sector(ide), ide_sector_chunk(ide));
                 } else
                     ret = 0;
+
+                if (ide_unreadable_ahead(ide, 1, &err))
+                    break;
 
                 memcpy(ide->buffer, &ide->sector_buffer[ide->sector_pos * 512], 512);
 
@@ -3776,8 +3873,24 @@ ide_callback(void *priv)
                         ide->do_initial_read = 0;
                         if (!ide_async_read_finish(ide, &ret))
                             ret = ide_read_sectors(ide, sector, n, ide->sector_buffer);
+                        ide_unreadable_find(ide, sector, n);
                     } else
-                        ret = 0; /* Read before the host started the bus master. */
+                        ret = 0; /* Read before the host started the bus master, or
+                                    while the drive tried a sector. */
+
+                    /* Nothing of a command with a sector that can't be read is
+                       handed over. Past 256 sectors, which only a 48-bit
+                       command has, the drive doesn't take its time. */
+                    if (first) {
+                        ide->sector_pos = 0;
+                        if (ide_unreadable_ahead(ide, n, &err)) {
+                            if (!err)
+                                return;
+                            break;
+                        }
+                        ide->sector_pos = n;
+                    } else if (hdd_health_readable(ide->hdd_num, sector, n) < n)
+                        ret = -1;
 
                     if (ret < 0) {
                         ide_log("IDE %i: DMA read aborted (image read error)\n", ide->channel);
@@ -3833,14 +3946,20 @@ ide_callback(void *priv)
                     if (!ide_async_read_finish(ide, &ret))
                         ret = ide_read_sectors(ide, ide_get_sector(ide),
                                              ide_sector_chunk(ide), ide->sector_buffer);
+                    ide_unreadable_find(ide, ide_get_sector(ide), ide_sector_chunk(ide));
                 } else if (ide->sector_pos >= 256) {
                     /* A 48-bit command past the 256 sectors the buffer holds. */
                     ide->sector_pos = 0;
                     ret = ide_read_sectors(ide, ide_get_sector(ide),
                                            ide_sector_chunk(ide), ide->sector_buffer);
+                    ide_unreadable_find(ide, ide_get_sector(ide), ide_sector_chunk(ide));
                 } else {
                     ret = 0;
                 }
+
+                /* A block with such a sector in it isn't handed over at all. */
+                if (!ide->blockcount && ide_unreadable_ahead(ide, ide->blocksize, &err))
+                    break;
 
                 memcpy(ide->buffer, &ide->sector_buffer[ide->sector_pos * 512], 512);
 
@@ -3990,6 +4109,13 @@ ide_callback(void *priv)
                       ide->tf->secount ? ide->tf->secount : 256, ide->sector_buffer) < 0))
                 err = UNC_ERR;
             else {
+                if (!ide_unreadable[ide->channel].tried) {
+                    ide->sector_pos = 0;
+                    ide_unreadable_find(ide, ide_get_sector(ide), ide_sector_count(ide));
+                }
+                if (ide_unreadable_ahead(ide, ide_sector_count(ide), &err))
+                    break;
+
                 ide->tf->pos     = 0;
                 ide->tf->atastat = DRDY_STAT | DSC_STAT;
                 ide_irq_raise(ide);

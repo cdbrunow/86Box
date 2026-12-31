@@ -178,6 +178,16 @@ the errors, a hard reset, the drive's sound and `86box.cfg` are checked too. It
 needs `nasm`, the ROM set and a build with automation:
 `python3 tests/scsi/hdd_attach_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+# Failing hard disks
+
+`disk/hdd_health_smoke.py` checks `hdd_NN_health` and automation's `hdd health`:
+reads and verifies over sectors that can't be read, on IDE by PIO, blocks and
+bus master DMA, on three SCSI cards and on a PS/2's ESDI controller, by their
+registers and through two BIOSes; weak sectors, S.M.A.R.T., the grown defect
+list, the errors, a hard reset and `86box.cfg`. It needs `nasm`, the ROM set
+and a build with automation:
+`python3 tests/disk/hdd_health_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # PC Cards from automation
 
 `pcmcia/pccard_smoke.py` checks automation's `pccard` and a socket's `vde`: a

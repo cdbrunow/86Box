@@ -56,6 +56,10 @@ typedef struct scsi_disk_t {
     double             callback;
 
     uint8_t            (*ven_cmd)(void *sc, uint8_t *cdb, int32_t *BufLen);
+
+    /* The command ends at a sector that can't be read (hdd_health.c). */
+    int                unreadable;
+    uint32_t           unreadable_at;
 } scsi_disk_t;
 
 extern scsi_disk_t *scsi_disk[HDD_NUM];

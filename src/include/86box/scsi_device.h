@@ -101,6 +101,7 @@
 #define GPCMD_ERASE_10                                0x2c
 #define GPCMD_WRITE_AND_VERIFY_10                     0x2e
 #define GPCMD_VERIFY_10                               0x2f
+#define GPCMD_READ_DEFECT_DATA_10                     0x37
 #define GPCMD_READ_POSITION                           0x34
 #define GPCMD_SYNCHRONIZE_CACHE                       0x35
 #define GPCMD_READ_BUFFER                             0x3c

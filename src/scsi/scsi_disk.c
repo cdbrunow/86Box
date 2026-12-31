@@ -68,6 +68,7 @@ const uint8_t scsi_disk_command_flags[0x100] = {
     [0x2a ... 0x2b] = IMPLEMENTED | CHECK_READY,
     [0x2e]          = IMPLEMENTED | CHECK_READY,
     [0x2f]          = IMPLEMENTED | CHECK_READY | SCSI_ONLY,
+    [0x37]          = IMPLEMENTED | CHECK_READY | SCSI_ONLY,
     [0x41]          = IMPLEMENTED | CHECK_READY,
     [0x55]          = IMPLEMENTED,
     [0x5a]          = IMPLEMENTED,
@@ -700,6 +701,31 @@ scsi_disk_read_error(scsi_disk_t *dev)
     scsi_disk_cmd_error(dev);
 }
 
+/* The command is to read count sectors from pos on: returns how many come
+   before the first that can't be read (hdd_health.c), count for all. The command
+   then ends with scsi_disk_unreadable(). */
+static uint32_t
+scsi_disk_find_unreadable(scsi_disk_t *dev, const uint32_t pos, const uint32_t count)
+{
+    const uint32_t good = hdd_health_readable(dev->id, pos, count);
+
+    dev->unreadable    = (good < count);
+    dev->unreadable_at = pos + good;
+
+    return good;
+}
+
+/* The disk has tried that sector for as long as the data phase took. */
+static void
+scsi_disk_unreadable(scsi_disk_t *dev)
+{
+    if (dev->unreadable) {
+        dev->unreadable = 0;
+        dev->sector_pos = dev->unreadable_at;
+        scsi_disk_read_error(dev);
+    }
+}
+
 /* "Power on, reset or bus device reset occurred." */
 static void
 scsi_disk_unit_attention(scsi_disk_t *dev)
@@ -982,6 +1008,64 @@ scsi_disk_set_buf_len(const scsi_disk_t *dev, int32_t *BufLen, int32_t *src_len)
     scsi_disk_log(dev->log, "Actual transfer length: %i\n", *BufLen);
 }
 
+/* The grown defect list, or none for the factory's: a header of 4 bytes and a
+   descriptor for each sector. */
+static void
+scsi_disk_read_defects(scsi_disk_t *dev, const uint8_t *cdb, int32_t *BufLen)
+{
+    const uint8_t   format = cdb[2] & 0x07;
+    const uint32_t  size   = format ? 8 : 4;
+    const int32_t   max    = (cdb[7] << 8) | cdb[8];
+    uint32_t        count;
+    const uint32_t *moved = hdd_health_moved(dev->id, &count);
+
+    if (!(cdb[2] & 0x08))
+        count = 0;
+    if (count > (0xffff / size))
+        count = 0xffff / size;
+
+    int32_t len = (int32_t) (4 + (count * size));
+
+    scsi_disk_buf_alloc(dev, len);
+    memset(dev->temp_buffer, 0, len);
+    dev->temp_buffer[1] = cdb[2] & 0x1f;
+    dev->temp_buffer[2] = ((count * size) >> 8) & 0xff;
+    dev->temp_buffer[3] = (count * size) & 0xff;
+
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t *desc = dev->temp_buffer + 4 + (i * size);
+        uint32_t last = moved[i];
+
+        if (format) {
+            /* Cylinder, head, and the sector or its bytes from the index. */
+            const uint32_t s = moved[i] % dev->drv->spt;
+            const uint32_t t = moved[i] / dev->drv->spt;
+            const uint32_t c = t / dev->drv->hpc;
+
+            *desc++ = (c >> 16) & 0xff;
+            *desc++ = (c >> 8) & 0xff;
+            *desc++ = c & 0xff;
+            *desc++ = (t % dev->drv->hpc) & 0xff;
+            last    = (format == 4) ? (s << 9) : s;
+        }
+        desc[0] = (last >> 24) & 0xff;
+        desc[1] = (last >> 16) & 0xff;
+        desc[2] = (last >> 8) & 0xff;
+        desc[3] = last & 0xff;
+    }
+
+    len = MIN(len, max);
+    if (len == 0) {
+        scsi_disk_command_complete(dev);
+        dev->callback = 20.0 * SCSI_TIME;
+        scsi_disk_set_callback(dev);
+        return;
+    }
+    scsi_disk_set_buf_len(dev, BufLen, &len);
+    scsi_disk_set_phase(dev, SCSI_PHASE_DATA_IN);
+    scsi_disk_data_command_finish(dev, len, len, max, 0);
+}
+
 static void
 scsi_disk_command(scsi_common_t *sc, const uint8_t *cdb)
 {
@@ -1013,6 +1097,7 @@ scsi_disk_command(scsi_common_t *sc, const uint8_t *cdb)
 
     dev->packet_len = 0;
     dev->request_pos = 0;
+    dev->unreadable  = 0;
 
     device_identify[6] = (dev->id / 10) + 0x30;
     device_identify[7] = (dev->id % 10) + 0x30;
@@ -1150,6 +1235,12 @@ scsi_disk_command(scsi_common_t *sc, const uint8_t *cdb)
             if (dev->sector_pos > last_sector)
                 scsi_disk_lba_out_of_range(dev);
             else if (dev->sector_len) {
+                const uint32_t good = scsi_disk_find_unreadable(dev, dev->sector_pos, dev->sector_len);
+
+                /* The data stops with the sector that can't be read, as zeros. */
+                if (dev->unreadable)
+                    dev->sector_len = good + 1;
+
                 max_len               = dev->sector_len;
                 dev->requested_blocks = max_len;
 
@@ -1166,10 +1257,17 @@ scsi_disk_command(scsi_common_t *sc, const uint8_t *cdb)
                     dev->requested_blocks = max_len;
                     dev->packet_len       = alloc_length;
 
+                    if (dev->unreadable)
+                        memset(dev->temp_buffer + (good << 9), 0, 512);
+
                     scsi_disk_set_buf_len(dev, BufLen, (int32_t *) &dev->packet_len);
 
                     scsi_disk_data_command_finish(dev, alloc_length, 512,
                                                   alloc_length, 0);
+                    if (dev->unreadable) {
+                        dev->callback = HDD_RETRY_US;
+                        scsi_disk_set_callback(dev);
+                    }
 
                     ui_sb_update_icon(SB_HDD | dev->drv->bus_type, dev->packet_status != PHASE_COMPLETE);
                 } else {
@@ -1193,8 +1291,21 @@ scsi_disk_command(scsi_common_t *sc, const uint8_t *cdb)
         case GPCMD_VERIFY_10:
         case GPCMD_VERIFY_12:
             if (!(cdb[1] & 2)) {
+                uint32_t pos   = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
+                uint32_t count = (cdb[7] << 8) | cdb[8];
+
+                if (cdb[0] == GPCMD_VERIFY_6) {
+                    pos   = ((cdb[1] & 0x1f) << 16) | (cdb[2] << 8) | cdb[3];
+                    count = cdb[4];
+                } else if (cdb[0] == GPCMD_VERIFY_12)
+                    count = (((uint32_t) cdb[6]) << 24) | (cdb[7] << 16) | (cdb[8] << 8) | cdb[9];
+
+                /* No data, so the cards don't wait for the disk to try. */
                 scsi_disk_set_phase(dev, SCSI_PHASE_STATUS);
-                scsi_disk_command_complete(dev);
+                if (scsi_disk_find_unreadable(dev, pos, count) == count)
+                    scsi_disk_command_complete(dev);
+                else
+                    scsi_disk_unreadable(dev);
                 break;
             }
             fallthrough;
@@ -1264,6 +1375,12 @@ scsi_disk_command(scsi_common_t *sc, const uint8_t *cdb)
                     scsi_disk_set_buf_len(dev, BufLen, (int32_t *) &dev->packet_len);
 
                     scsi_disk_data_command_finish(dev, dev->packet_len, 512, dev->packet_len, 1);
+
+                    if (((cdb[0] == GPCMD_WRITE_AND_VERIFY_10) || (cdb[0] == GPCMD_WRITE_AND_VERIFY_12)) &&
+                        (scsi_disk_find_unreadable(dev, dev->sector_pos, dev->sector_len) < dev->sector_len)) {
+                        dev->callback = HDD_RETRY_US;
+                        scsi_disk_set_callback(dev);
+                    }
 
                     ui_sb_update_icon_write(SB_HDD | dev->drv->bus_type, dev->packet_status != PHASE_COMPLETE);
                 } else {
@@ -1559,6 +1676,15 @@ atapi_out:
             scsi_disk_command_complete(dev);
             break;
 
+        case GPCMD_READ_DEFECT_DATA_10:
+            /* Block, bytes from index or physical sector format */
+            if (((cdb[2] & 0x07) != 0) && ((cdb[2] & 0x07) != 4) && ((cdb[2] & 0x07) != 5)) {
+                scsi_disk_invalid_field(dev, cdb[2]);
+                return;
+            }
+            scsi_disk_read_defects(dev, cdb, BufLen);
+            break;
+
         case GPCMD_READ_CDROM_CAPACITY:
             scsi_disk_buf_alloc(dev, 8);
 
@@ -1596,6 +1722,7 @@ scsi_disk_command_stop(scsi_common_t *sc)
 
     scsi_disk_command_complete(dev);
     scsi_disk_buf_free(dev);
+    scsi_disk_unreadable(dev);
 }
 
 static uint8_t
@@ -2087,6 +2214,7 @@ scsi_disk_detach(const uint8_t c)
     }
 
     hdd_audio_detach_drive(c);
+    hdd_health_clear(c);
     memset(&hdd[c], 0, sizeof(hard_disk_t));
     hdd_unsaved[c] = 1;
 

@@ -70,6 +70,8 @@ void timer_stop(pc_timer_t *timer) { if (pending_timer == timer) pending_timer =
 int hdd_image_load(int id) { return id == 0; }
 void hdd_image_close(uint8_t id) { if (id != 0) abort(); }
 uint32_t hdd_image_get_last_sector(uint8_t id) { if (id != 0) abort(); return 15; }
+uint32_t hdd_health_readable(uint8_t id, uint32_t sector, uint32_t count) { (void) id; (void) sector; return count; }
+int      hdd_health_attr(uint8_t id, uint8_t attr, uint8_t *value, uint64_t *raw) { (void) id; (void) attr; (void) value; (void) raw; return 0; }
 
 int
 hdd_image_read(uint8_t id, uint32_t sector, uint32_t count, uint8_t *buffer)

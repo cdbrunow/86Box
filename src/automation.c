@@ -1275,6 +1275,33 @@ cmd_hdd_attach(char **argv, const char *path)
     respond_hdd(n);
 }
 
+/* hdd health: which sectors of a disk can't be read, and what S.M.A.R.T. says,
+   by a file (src/disk/hdd_health.c); without one it is a whole disk again. */
+static void
+cmd_hdd_health(char **argv, const char *path)
+{
+    const int n = hdd_number(argv[2]);
+    uint32_t  bad;
+    uint32_t  weak;
+    uint32_t  moved;
+
+    if ((n < 0) || (hdd[n].bus_type == HDD_BUS_DISABLED)) {
+        respond_error("no such hard disk");
+        return;
+    }
+    if (path == NULL)
+        hdd_health_clear(n);
+    else if (!hdd_health_load(n, path)) {
+        respond_error("cannot read that file; the log says why");
+        return;
+    }
+
+    hdd_health_counts(n, &bad, &weak, &moved);
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"disk\":%d,\"bad\":%u,\"weak\":%u,\"moved\":%u,\"ms\":%llu}", n + 1, bad, weak,
+              moved, (unsigned long long) emu_ms);
+}
+
 /* Whether hdd detach is done: the disk is out, or it stays. The reply is ready
    then. */
 static int
@@ -1299,6 +1326,10 @@ hdd_detach_done(int give_up)
 static int
 cmd_hdd(int argc, char **argv, char **rest)
 {
+    if ((argc >= 3) && !strcmp(argv[1], "health")) {
+        cmd_hdd_health(argv, (argc >= 4) ? rest[3] : NULL);
+        return 1;
+    }
     if ((argc >= 6) && !strcmp(argv[1], "attach"))
         cmd_hdd_attach(argv, rest[5]);
     else if ((argc == 3) && !strcmp(argv[1], "detach")) {
@@ -1313,7 +1344,7 @@ cmd_hdd(int argc, char **argv, char **rest)
             return hdd_detach_done(0);
         }
     } else
-        respond_error("usage: hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path> | hdd detach <disk>");
+        respond_error("usage: hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path> | hdd detach <disk> | hdd health <disk> [<path>]");
 
     return 1;
 }

@@ -2085,6 +2085,17 @@ load_hard_disks(void)
                 fatal("Configuration: Length of hdd_%02i_fn is more than 511\n", c + 1);
         }
 
+        /* What is wrong with the disk, if anything (hdd_health.c). */
+        hdd_health_clear(c);
+        sprintf(temp, "hdd_%02i_health", c + 1);
+        p = ini_section_get_string(cat, temp, "");
+        if ((p[0] != 0x00) && hdd_is_valid(c)) {
+            char health_fn[MAX_IMAGE_PATH_LEN] = { 0 };
+
+            if (!load_image_file(health_fn, p, NULL))
+                (void) hdd_health_load(c, health_fn);
+        }
+
 #if defined(ENABLE_CONFIG_LOG) && (ENABLE_CONFIG_LOG == 2)
         if (*p != '\0')
             config_log("HDD%d: %s\n", c, hdd[c].fn);
@@ -2131,6 +2142,9 @@ load_hard_disks(void)
             ini_section_delete_var(cat, temp);
 
             sprintf(temp, "hdd_%02i_fn", c + 1);
+            ini_section_delete_var(cat, temp);
+
+            sprintf(temp, "hdd_%02i_health", c + 1);
             ini_section_delete_var(cat, temp);
         }
     }

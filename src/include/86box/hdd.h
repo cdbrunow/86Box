@@ -261,6 +261,16 @@ extern int   hdd_string_to_bus(char *str, int cdrom);
 extern char *hdd_bus_to_string(int bus, int cdrom);
 extern int   hdd_is_valid(int c);
 
+/* How long a drive tries a sector that it can't read, before it says so, in us. */
+#define HDD_RETRY_US 2000000.0
+
+extern int             hdd_health_load(int c, const char *fn);
+extern void            hdd_health_clear(int c);
+extern void            hdd_health_counts(int c, uint32_t *bad, uint32_t *weak, uint32_t *moved);
+extern uint32_t        hdd_health_readable(uint8_t id, uint32_t sector, uint32_t count);
+extern int             hdd_health_attr(uint8_t id, uint8_t attr, uint8_t *value, uint64_t *raw);
+extern const uint32_t *hdd_health_moved(uint8_t id, uint32_t *count);
+
 typedef enum hdd_image_result_t {
     HDD_IMAGE_OK                = 0,
     HDD_IMAGE_ERR_INVALID_PARAM = -1,

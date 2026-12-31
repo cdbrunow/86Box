@@ -119,6 +119,7 @@ startup), `frames` (frames rendered) and `held`.
 | `rdisk load <drive> <path>` / `rdisk eject <drive>` | Change removable disk media. A folder or an archive is mounted as a FAT12, FAT16 or FAT32 disk, on the drive's default medium or the smallest one it fits; `wp://` before the path write-protects it. If no medium holds everything, the largest one gets what fits, and the reply has `left_out` as for `fdd load`. |
 | `mo load <drive> <path>` / `mo eject <drive>` | Change magneto-optical media. A folder or an archive is mounted as a FAT disk without a partition table, in the medium's sector size, on the drive's default medium or the smallest one it fits; MiniDiscs can't take one. `wp://` and `left_out` are as for `rdisk load`. |
 | `hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path>` / `hdd detach <disk>` | Put a SCSI hard disk into the running machine, or take one out. `<disk>` is its number as in `86box.cfg`, from 1 (`hdd_01_...`). Reply has `disk` and `ms`. See [Hard disks](#hard-disks). |
+| `hdd health <disk> [<path>]` | Which sectors of a hard disk can't be read, and what its S.M.A.R.T. says, by a file; with no path it is a whole disk again. Reply has `disk`, `bad`, `weak`, `moved` and `ms`. See [Failing hard disks](#failing-hard-disks). |
 | `net connect <card> [on\|off]` | Plug or pull the network cable of card `<card>` (0 = `net_01_card`), as the network menu's "Connected" does; with no argument, a query. Reply has `card` and `connected`. See [Network cable](#network-cable). |
 | `pccard insert <a\|b> <card> [<mac>]` / `pccard remove <a\|b>` | Put a PC Card into a socket, or take it out, while the machine runs. `<card>` is its internal name (`3c589d`, `te100pc16`, `apa1460`), `<mac>` a network card's three bytes as `86box.cfg` has them (`12:34:56`). Reply has `socket`, `card` (what was asked for, `none` for `remove`) and `ms`. See [PC Cards](#pc-cards). |
 | `usb ports` | The USB ports, as `ports`: each one's `port` label (`1`, `2`... on the controllers, `1.2` on a hub), `state` (`empty`, `flash`, `device` or `off`), and for a flash drive its `image`, `wp` and `online` (the host can reach it), for any other device its `device` name. |
@@ -294,6 +295,47 @@ disks on bus `scsi` and no others.
   out what was taken out.
 - The number may be used again, for the same disk or another. What a guest
   saved in mode page 30h (`nvr/scsi_disk_NN_mode_sense.bin`) goes by the number.
+
+## Failing hard disks
+
+A hard disk can have sectors that can't be read, S.M.A.R.T. values of its own
+and, on SCSI, a grown defect list. They come from a text file, one item a line:
+
+| Line | Meaning |
+| --- | --- |
+| `attr <id> <value> <raw>` | A S.M.A.R.T. attribute, its number in decimal: its value (0 to 255, current and worst) and its raw number. For 9, power-on hours, the emulated hours since the file was read are added. An attribute that the drive doesn't have is left out. |
+| `bad <sector>` | A sector that can't be read, counted from 0. |
+| `weak <sector>` | One that a read gets with a chance of 30 in 100, anew each time. |
+| `moved <sector>` | One in the grown defect list. |
+
+Empty lines and lines that start with `#` are skipped. At most 8192 sectors and
+32 attributes.
+
+- `hdd_NN_health` in `86box.cfg` is the file as the machine starts; `hdd health
+  <disk> <path>` has a running one read a file again, or another. The path is
+  the rest of the line; a relative one is `hdd_NN_health`'s way relative to the
+  VM directory, `hdd health`'s to 86Box's working directory.
+- A file that is missing or has a line that isn't one of these is refused whole
+  (`cannot read that file; the log says why`): the disk stays as it was, or is a
+  whole one as the machine starts.
+- **A read** of such a sector keeps the drive busy for 2 s of emulated time and
+  then fails: on IDE (READ SECTORS, READ MULTIPLE, READ DMA, READ VERIFY) with
+  status 51h, error 40h and the sector's address in the registers, after the
+  sectors before it (whole blocks of READ MULTIPLE; none of a DMA read); on
+  SCSI (READ) with a medium error, 11h, and the sector's number in the sense
+  data, the data ending with that sector as zeros; on IBM's Micro Channel ESDI
+  controller (READ, READ VERIFY) as a defective block. SCSI's VERIFY without
+  data fails at once, since the cards don't wait for a command that moves
+  none. The other controllers don't look at the file.
+- **A write** goes well and mends nothing. SCSI's WRITE AND VERIFY fails as a
+  read does.
+- S.M.A.R.T. RETURN STATUS says that a threshold was exceeded while the file
+  has a pre-failure attribute at or under its threshold.
+- READ DEFECT DATA (10) gives the `moved` sectors as the grown list, in block,
+  bytes from index or physical sector format, and an empty list from the
+  factory.
+- Like the media commands, `hdd health` doesn't save the configuration. `hdd
+  detach` makes the number a whole disk again; a hard reset changes nothing.
 
 ## PC Cards
 

@@ -139,6 +139,7 @@ typedef struct esdi_t {
 
     int command;
     int cmd_state;
+    int retried; /* The drive has given up on a sector that can't be read */
 
     int        in_reset;
     pc_timer_t timer;
@@ -446,6 +447,27 @@ defective_block(esdi_t *dev)
     ui_sb_update_icon_write(SB_HDD | HDD_BUS_ESDI, 0);
 }
 
+/* Whether one of count blocks from rba on can't be read. The first time the
+   drive tries it for a while and the command waits; then it is defective. */
+static int
+block_unreadable(esdi_t *dev, uint32_t rba, uint32_t count)
+{
+    const drive_t *drive = &dev->drives[dev->cmd_dev == ATTN_DEVICE_1 ? 1 : 0];
+
+    if (dev->retried) {
+        dev->retried = 0;
+        defective_block(dev);
+        return 1;
+    }
+    if (hdd_health_readable(drive->hdd_num, rba, count) < count) {
+        dev->retried = 1;
+        esdi_mca_set_callback(dev, HDD_RETRY_US);
+        return 1;
+    }
+
+    return 0;
+}
+
 static void
 complete_command_status(esdi_t *dev)
 {
@@ -628,6 +650,8 @@ esdi_callback(void *priv)
                             else {
                                 if (dev->rba >= drive->sectors)
                                     fatal("Read past end of drive\n");
+                                if (block_unreadable(dev, dev->rba, 1))
+                                    return;
                                 if (hdd_image_read(drive->hdd_num, dev->rba, 1, (uint8_t *) dev->data) < 0) {
                                     defective_block(dev);
                                     return;
@@ -778,6 +802,8 @@ esdi_callback(void *priv)
                     break;
 
                 case 1:
+                    if (block_unreadable(dev, dev->rba, dev->sector_count))
+                        return;
                     complete_command_status(dev);
                     dev->status          = STATUS_IRQ | STATUS_STATUS_OUT_FULL;
                     dev->irq_status      = dev->cmd_dev | IRQ_CMD_COMPLETE_SUCCESS;
@@ -1278,6 +1304,7 @@ esdi_write(uint16_t port, uint8_t val, void *priv)
                                 break;
                             }
                             dev->cmd_req_in_progress = 1;
+                            dev->retried             = 0;
                             dev->cmd_dev             = ATTN_HOST_ADAPTER;
                             dev->status |= STATUS_BUSY;
                             dev->cmd_pos    = 0;
@@ -1317,6 +1344,7 @@ esdi_write(uint16_t port, uint8_t val, void *priv)
                                 break;
                             }
                             dev->cmd_req_in_progress = 1;
+                            dev->retried             = 0;
                             dev->cmd_dev             = ATTN_DEVICE_0;
                             dev->status |= STATUS_BUSY;
                             dev->cmd_pos    = 0;
@@ -1351,6 +1379,7 @@ esdi_write(uint16_t port, uint8_t val, void *priv)
                                 break;
                             }
                             dev->cmd_req_in_progress = 1;
+                            dev->retried             = 0;
                             dev->cmd_dev             = ATTN_DEVICE_1;
                             dev->status |= STATUS_BUSY;
                             dev->cmd_pos    = 0;
