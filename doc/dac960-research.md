@@ -315,9 +315,9 @@ of the opcodes marked "new" appear in the Linux or BSD drivers.
 | 06h | **Write configuration** (new) | Block layout below |
 | 07h | **Read configuration** (new) | Status 0002h when none is stored; DACMCF also handles 0105h and 0106h differently |
 | 08h | **System drive size** (new) | 32-bit sector count; drive number in mailbox byte 7 |
-| 09h, 16h | Rebuild, rebuild asynchronously | Mailbox bytes 2 and 3 are channel and target |
+| 09h, 16h | Rebuild, rebuild asynchronously | Mailbox bytes 2 and 3 are channel and target; 16h returns at once |
 | 0Ah | Flush | |
-| 0Ch | Rebuild status | 0105h means none in progress |
+| 0Ch | Rebuild status | 0105h means none in progress; otherwise three 32-bit values: system drive number, its size, blocks remaining (DACMCF shows 100 - remaining * 100 / size) |
 | 17h | Error table | Four counters per channel and target; DACMCF's Drive Information needs it |
 | 1Ch | Enquiry2 | Sent by IBM's OS/2 driver, which carries on after status 0105h |
 | 10h | Start device / set state | Bytes 2, 3 channel and target; byte 4 new state, 0 = leave alone, 02h = write-only ("OFL" in DACMCF), 03h = online |
@@ -325,8 +325,10 @@ of the opcodes marked "new" appear in the Linux or BSD drivers.
 | 3Dh / 3Ch | Read / write Config2 | DACMCF accepts status 0104h and carries on |
 
 DACMCF's "Synchronize" simply reads and rewrites the whole system drive
-with 02h/03h, and "Initialize" likewise uses ordinary writes. "Replace drive" sends 10h with state 02h, then rewrites the
-configuration; "Rebuild drive" sends 16h, then polls 0Ch and 14h.
+with 02h/03h, and "Initialize" likewise uses ordinary writes. "Replace drive" sends 10h with state 02h for a disk that belongs to an
+array, or state 10h (hot spare) for one that does not, then rewrites the
+configuration; "Rebuild drive" sends 16h, then polls 0Ch until it fails
+and checks the disk with 14h.
 
 ### 7.2 Configuration block (opcodes 06h/07h)
 
@@ -368,11 +370,17 @@ targets 1-3 (bays 5-7), the IBM Server 95 wiring.
   from a real array will not read correctly.
 - One missing disk is tolerated at levels 1 and 5. A configured disk that
   goes missing is recorded as dead and stays dead when it returns, until it
-  is rebuilt. Rebuilds run to completion inside the command.
+  is rebuilt.
+- Rebuilds run in the background at about 25 MB/s of emulated time (32
+  rows of 8 KB every 10 ms) and report progress through 0Ch and Enquiry
+  byte 42. The disk is write-only meanwhile: guest writes go to it too.
+  Opcode 09h waits for completion; 16h does not. Any member found
+  write-only is rebuilt without being asked, which is also how a rebuild
+  resumes (from the start) after a power-off. Rewriting the configuration
+  restarts a rebuild in progress.
 - A hot spare takes over automatically from a dead member of a RAID 1 or
-  RAID 5 drive and is rebuilt at once.
-- Not implemented: background or progress-reporting rebuilds, bad-block
-  tables, the event log, Config2 settings (DACMCF reports "Change RAID
+  RAID 5 drive, provided it is large enough, and is rebuilt.
+- Not implemented: bad-block tables, the event log, Config2 settings (DACMCF reports "Change RAID
   parameters" as unsupported), more than one extent per arm, write-back
   caching (the flag is stored and ignored).
 
@@ -417,6 +425,13 @@ Later the same day, same machine:
 | DACMCF: Drive information, Change write policy, Initialize, Delete array | All work; after deleting, the ROM reports one drive |
 | DACMCF: Change RAID parameters | "Selected option is not supported" (Config2 is refused) |
 
+Background rebuild, on a 499 MB two-disk mirror made for the purpose:
+
+| Test | Result |
+|---|---|
+| Fail one disk, return it stale, DACMCF Replace drive then Rebuild drive | Progress bar advances 26, 32, 42 ... 96, 100 over about 20 s of emulated time; "Rebuild completed successfully"; host check: halves identical |
+| DACMCF Replace drive on a dead disk that is in no array | Disk becomes a hot spare ("HSP") |
+
 The first OS/2 attempt trapped in the driver. Cause: its interrupt handler
 acknowledges the interrupt through control bit 6 and expects the line to
 drop then; the emulation kept it raised until the status acknowledge. Fixed.
@@ -425,7 +440,10 @@ Outside the emulator, two stub harnesses link the C file against fake
 services under ASan/UBSan: one covers every command, the other runs about
 2000 random reads and writes per system drive against shadow copies across
 RAID 0, 1 (two- and three-disk) and 5, including degraded operation,
-rebuild, persistence of the dead state and double failure.
+rebuild (waited-for and background, with reads and writes during it, a
+progress query, a second request refused as busy, and resumption after a
+restart), hot-spare takeover, persistence of the dead state and double
+failure.
 
 Note on booting: the boot record FreeDOS FDISK writes takes the drive number
 from DL, and the Model 80 BIOS enters it with DL=0, so it fails with "read
@@ -438,6 +456,5 @@ normally. This is not a card issue.
   the installation diskettes), and the NT 3.1 and NetWare drivers.
 - DACMCF: backup/restore configuration to diskette, Format drive.
 - IBM's own `RAIDCF34.EXE`; the Mylex `DMC960.ADD` (the IBM driver was used).
-- Background rebuild with progress, as described in 7.3.
 - EISA and PCI front ends.
 - The stub harnesses and automation scripts are not in the repository.

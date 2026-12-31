@@ -100,6 +100,7 @@
 #define STS_NO_CONFIG       0x0002
 #define STS_REBUILD_ONLINE  0x0002 /* the disk is not dead */
 #define STS_REBUILD_FAILED  0x0004
+#define STS_REBUILD_BUSY    0x0106 /* another rebuild is running */
 #define STS_UNSUPPORTED     0x0104 /* DACMCF accepts this for Config2 */
 #define STS_INVALID         0x0105
 
@@ -111,6 +112,12 @@
 #define DAC_CHANNELS      2
 #define DAC_TARGETS       7
 #define DAC_STRIPE        16 /* sectors per stripe unit: 8 KB */
+#define DAC_REBUILD_ROWS  32      /* rows rebuilt per tick: 256 KB */
+#define DAC_REBUILD_US    10000.0 /* tick length, giving about 25 MB/s */
+
+/* Enquiry's rebuild flag. */
+#define RB_STANDBY    0x01 /* a hot spare is being brought in */
+#define RB_BACKGROUND 0x02 /* a rebuild was asked for */
 
 /* Layout of the configuration block exchanged by opcodes 06h and 07h, as
    written by IBM's DACMCF 2.13: a count, eight system drives of eight arms
@@ -145,7 +152,8 @@ typedef struct dac960_arm_t {
     uint8_t  id;    /* SCSI ID on the card's bus */
     uint8_t  chan;
     uint8_t  targ;
-    uint8_t  ok;    /* the disk is there and large enough */
+    uint8_t  ok;    /* the disk is there, large enough and online */
+    uint8_t  wr;    /* write-only: being rebuilt, so written but not read */
     uint32_t start; /* first sector used on the disk */
     uint32_t size;  /* sectors used */
 } dac960_arm_t;
@@ -191,6 +199,15 @@ typedef struct dac960_t {
     char    nvr_name[64];
 
     uint8_t iobuf[DAC_CHUNK_SECTORS * 512];
+
+    /* Background rebuild: the disk, and how far through its arms it is. */
+    uint8_t    rb_active; /* 0, or the reason as Enquiry reports it */
+    uint8_t    rb_chan;
+    uint8_t    rb_targ;
+    uint8_t    rb_sd;
+    uint8_t    rb_arm;
+    uint32_t   rb_row;
+    pc_timer_t rb_timer;
 
     pc_timer_t timer;
 } dac960_t;
@@ -411,6 +428,16 @@ dac960_arm_io(dac960_t *dev, const dac960_arm_t *arm, uint32_t sect, uint32_t n,
     return dac960_disk_io(dev, arm->id, arm->start + sect, n, buf, write);
 }
 
+/* Write to a member that is online or being rebuilt. */
+static int
+dac960_arm_wr(dac960_t *dev, const dac960_arm_t *arm, uint32_t sect, uint32_t n, uint8_t *buf)
+{
+    if ((!arm->ok && !arm->wr) || ((sect + n) > arm->size))
+        return -1;
+
+    return dac960_disk_io(dev, arm->id, arm->start + sect, n, buf, 1);
+}
+
 static void
 dac960_xor(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
@@ -476,10 +503,10 @@ dac960_sd_io(dac960_t *dev, const dac960_sd_t *sd, uint32_t lba, uint32_t count,
             if (write) {
                 if (!a0->ok && !a1->ok)
                     err = -1;
-                if (a0->ok)
-                    err |= dac960_arm_io(dev, a0, p0, len, buf, 1);
-                if (a1->ok)
-                    err |= dac960_arm_io(dev, a1, p1, len, buf, 1);
+                if (a0->ok || a0->wr)
+                    err |= dac960_arm_wr(dev, a0, p0, len, buf);
+                if (a1->ok || a1->wr)
+                    err |= dac960_arm_wr(dev, a1, p1, len, buf);
             } else if (a0->ok)
                 err = dac960_arm_io(dev, a0, p0, len, buf, 0);
             else
@@ -509,8 +536,14 @@ dac960_sd_io(dac960_t *dev, const dac960_sd_t *sd, uint32_t lba, uint32_t count,
                     err = dac960_arm_io(dev, da, sect, len, buf, 1) | dac960_arm_io(dev, pa, sect, len, par, 1);
                 }
             } else if (da->ok) {
-                /* The parity member is the one that is gone. */
+                /* The parity member is the one that is gone. If it is
+                   being rebuilt, give it the row's new parity. */
                 err = dac960_arm_io(dev, da, sect, len, buf, 1);
+                if (!err && pa->wr) {
+                    err = dac960_r5_xor_others(dev, sd, p, p, sect, len, par);
+                    if (!err)
+                        err = dac960_arm_wr(dev, pa, sect, len, par);
+                }
             } else if (pa->ok) {
                 /* The data member is gone: only the parity can record it. */
                 err = dac960_r5_xor_others(dev, sd, a, p, sect, len, par);
@@ -518,6 +551,8 @@ dac960_sd_io(dac960_t *dev, const dac960_sd_t *sd, uint32_t lba, uint32_t count,
                     dac960_xor(par, buf, len * 512);
                     err = dac960_arm_io(dev, pa, sect, len, par, 1);
                 }
+                if (!err && da->wr)
+                    err = dac960_arm_wr(dev, da, sect, len, buf);
             } else
                 err = -1;
         } else
@@ -643,7 +678,10 @@ dac960_scan_map(dac960_t *dev)
             arm->size  = dac960_get32(&a[12]);
             arm->chan  = a[4];
             arm->targ  = a[5];
-            arm->ok    = (a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) && (dac960_pd(dev, a[4], a[5])[3] == PD_ONLINE) && (dac960_disk_size(dev, arm->id) >= (arm->start + arm->size));
+            if ((a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) && (dac960_disk_size(dev, arm->id) >= (arm->start + arm->size))) {
+                arm->ok = (dac960_pd(dev, a[4], a[5])[3] == PD_ONLINE);
+                arm->wr = (dac960_pd(dev, a[4], a[5])[3] == PD_WRONLY);
+            }
             if (!arm->ok)
                 missing++;
             if (arm->size < arm_min)
@@ -674,6 +712,11 @@ dac960_scan_map(dac960_t *dev)
 static uint16_t
 dac960_cmd_write_config(dac960_t *dev, uint32_t addr)
 {
+    /* A rebuild in progress is abandoned; if the new configuration still
+       has the disk as write-only, it starts again from the beginning. */
+    dev->rb_active = 0;
+    timer_disable(&dev->rb_timer);
+
     dma_bm_read(addr, dev->cfg, CFG_SIZE, 1);
     dev->cfg_valid = 1;
     dac960_cfg_save(dev);
@@ -704,69 +747,143 @@ dac960_cmd_read_config(dac960_t *dev, uint32_t addr)
 }
 
 /*
- * Opcodes 09h and 16h: rebuild a dead or replaced disk from the rest of its
- * arrays, then bring it online. Done in one go before the command completes; the real card
- * works in the background and reports progress.
+ * Rebuilding a dead or replaced disk from the rest of its arrays runs in
+ * the background, a few rows per timer tick, so the guest keeps running and
+ * can ask how far it has got. While it runs the disk is write-only: new
+ * data is written to it as well, but nothing is read from it.
  */
+
+/* Move to the next arm that needs rebuilding, starting from the current
+   position. Returns 0 when there is none left. */
+static int
+dac960_rebuild_next(dac960_t *dev)
+{
+    const uint8_t id = dac960_id(dev->rb_chan, dev->rb_targ);
+
+    for (; dev->rb_sd < dev->nsys; dev->rb_sd++, dev->rb_arm = 0, dev->rb_row = 0) {
+        const dac960_sd_t *sd = &dev->sd[dev->rb_sd];
+
+        if (((sd->level != 1) && (sd->level != 5)) || (sd->state == SD_OFFLINE))
+            continue; /* nothing can restore a striped drive's share */
+
+        for (; dev->rb_arm < sd->narms; dev->rb_arm++, dev->rb_row = 0) {
+            const dac960_arm_t *arm = &sd->arm[dev->rb_arm];
+
+            if ((arm->id == id) && !arm->ok && arm->wr && (dev->rb_row < (arm->size / DAC_STRIPE)))
+                return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void
+dac960_rebuild_end(dac960_t *dev, int ok)
+{
+    dac960_pd(dev, dev->rb_chan, dev->rb_targ)[3] = ok ? PD_ONLINE : PD_DEAD;
+    dev->rb_active = 0;
+    timer_disable(&dev->rb_timer);
+    dac960_cfg_save(dev);
+    dac960_log("DAC960: rebuild of %d:%d %s\n", dev->rb_chan, dev->rb_targ, ok ? "complete" : "failed");
+    dac960_scan(dev);
+}
+
+/* Rebuild up to this many rows. */
+static void
+dac960_rebuild_step(dac960_t *dev, uint32_t rows)
+{
+    uint8_t buf[DAC_STRIPE * 512];
+
+    while (dev->rb_active && (rows-- > 0)) {
+        const dac960_sd_t  *sd;
+        const dac960_arm_t *arm;
+        uint8_t             n;
+        uint32_t            sect;
+
+        if (!dac960_rebuild_next(dev)) {
+            dac960_rebuild_end(dev, 1);
+            return;
+        }
+
+        sd   = &dev->sd[dev->rb_sd];
+        arm  = &sd->arm[dev->rb_arm];
+        n    = sd->narms;
+        sect = dev->rb_row * DAC_STRIPE;
+
+        if (sd->level == 5) {
+            if (dac960_r5_xor_others(dev, sd, dev->rb_arm, dev->rb_arm, sect, DAC_STRIPE, buf)) {
+                dac960_rebuild_end(dev, 0);
+                return;
+            }
+        } else {
+            /* This row is one slot; its twin holds the same data. */
+            const uint32_t twin = ((dev->rb_row * n) + dev->rb_arm) ^ 1;
+
+            if ((twin / n) >= (arm->size / DAC_STRIPE)) {
+                dev->rb_row++;
+                continue;
+            }
+            if (dac960_arm_io(dev, &sd->arm[twin % n], (twin / n) * DAC_STRIPE, DAC_STRIPE, buf, 0)) {
+                dac960_rebuild_end(dev, 0);
+                return;
+            }
+        }
+
+        if (dac960_disk_io(dev, arm->id, arm->start + sect, DAC_STRIPE, buf, 1)) {
+            dac960_rebuild_end(dev, 0);
+            return;
+        }
+        dev->rb_row++;
+    }
+}
+
+static void
+dac960_rebuild_timer(void *priv)
+{
+    dac960_t *dev = (dac960_t *) priv;
+
+    if (!dev->rb_active)
+        return;
+
+    /* The map is rebuilt from the configuration whenever the host asks
+       about the drives, so refresh it here rather than trust it. */
+    dac960_scan_map(dev);
+    dac960_rebuild_step(dev, DAC_REBUILD_ROWS);
+    if (dev->rb_active)
+        timer_on_auto(&dev->rb_timer, DAC_REBUILD_US);
+}
+
 static uint16_t
-dac960_rebuild_disk(dac960_t *dev, uint8_t chan, uint8_t targ)
+dac960_rebuild_start(dac960_t *dev, uint8_t chan, uint8_t targ, uint8_t reason)
 {
     const uint8_t id = dac960_id(chan, targ);
     uint8_t      *pd;
-    uint8_t       buf[DAC_STRIPE * 512];
 
     if (!dev->cfg_valid || (id == 0xff))
         return STS_INVALID;
+    if (dev->rb_active)
+        return ((dev->rb_chan == chan) && (dev->rb_targ == targ)) ? STS_OK : STS_REBUILD_BUSY;
 
     pd = dac960_pd(dev, chan, targ);
-    dac960_scan_map(dev);
     if (!pd[0] || (pd[3] == PD_ONLINE))
         return STS_REBUILD_ONLINE;
     if (!dac960_disk_present(dev, id))
         return STS_REBUILD_FAILED;
 
-    for (uint8_t i = 0; i < dev->nsys; i++) {
-        dac960_sd_t   *sd   = &dev->sd[i];
-        const uint8_t  n    = sd->narms;
-        const uint32_t rows = (n != 0) ? ((sd->arm[0].size / DAC_STRIPE)) : 0;
-
-        for (uint8_t k = 0; k < n; k++) {
-            dac960_arm_t *arm = &sd->arm[k];
-
-            if ((arm->id != id) || arm->ok)
-                continue;
-            /* Nothing can restore a striped drive's share of the disk. */
-            if ((sd->level != 1) && (sd->level != 5))
-                continue;
-            if ((sd->state == SD_OFFLINE) || (dac960_disk_size(dev, id) < (arm->start + arm->size)))
-                return STS_REBUILD_FAILED;
-
-            for (uint32_t r = 0; r < rows; r++) {
-                const uint32_t sect = r * DAC_STRIPE;
-
-                if (sd->level == 5) {
-                    if (dac960_r5_xor_others(dev, sd, k, k, sect, DAC_STRIPE, buf))
-                        return STS_REBUILD_FAILED;
-                } else if (sd->level == 1) {
-                    /* This row is one slot; its twin holds the same data. */
-                    const uint32_t slot = (r * n) + k;
-                    const uint32_t twin = slot ^ 1;
-
-                    if ((twin / n) >= rows)
-                        continue;
-                    if (dac960_arm_io(dev, &sd->arm[twin % n], (twin / n) * DAC_STRIPE, DAC_STRIPE, buf, 0))
-                        return STS_REBUILD_FAILED;
-                }
-
-                if (dac960_disk_io(dev, id, arm->start + sect, DAC_STRIPE, buf, 1))
-                    return STS_REBUILD_FAILED;
-            }
-        }
+    if (pd[3] != PD_WRONLY) {
+        pd[3] = PD_WRONLY;
+        dac960_cfg_save(dev);
     }
-
-    pd[3] = PD_ONLINE;
-    dac960_cfg_save(dev);
     dac960_scan_map(dev);
+
+    dev->rb_active = reason;
+    dev->rb_chan   = chan;
+    dev->rb_targ   = targ;
+    dev->rb_sd     = 0;
+    dev->rb_arm    = 0;
+    dev->rb_row    = 0;
+    dac960_log("DAC960: rebuild of %d:%d started\n", chan, targ);
+    timer_on_auto(&dev->rb_timer, DAC_REBUILD_US);
 
     return STS_OK;
 }
@@ -774,12 +891,15 @@ dac960_rebuild_disk(dac960_t *dev, uint8_t chan, uint8_t targ)
 /*
  * A hot spare (a disk in standby) takes the place of a dead member of a
  * redundant system drive: every arm that used the dead disk is pointed at
- * the spare, which is then rebuilt and brought online. The dead disk stays
- * in the table as dead and belongs to nothing.
+ * the spare, which is then rebuilt. The dead disk stays in the table as
+ * dead and belongs to nothing.
  */
 static void
 dac960_hot_spare(dac960_t *dev)
 {
+    if (dev->rb_active)
+        return;
+
     for (uint8_t i = 0; i < dev->nsys; i++) {
         const dac960_sd_t *sd = &dev->sd[i];
 
@@ -791,7 +911,16 @@ dac960_hot_spare(dac960_t *dev)
             const uint8_t targ = sd->arm[k].targ;
             uint32_t      need = 0;
 
-            if (sd->arm[k].ok || (chan >= DAC_CHANNELS) || (targ >= DAC_TARGETS) || (dac960_pd(dev, chan, targ)[3] != PD_DEAD))
+            if (sd->arm[k].ok || (chan >= DAC_CHANNELS) || (targ >= DAC_TARGETS))
+                continue;
+
+            /* A member already marked as replaced only needs rebuilding.
+               That also resumes a rebuild cut short by a power-off. */
+            if (sd->arm[k].wr) {
+                dac960_rebuild_start(dev, chan, targ, RB_BACKGROUND);
+                return;
+            }
+            if (dac960_pd(dev, chan, targ)[3] != PD_DEAD)
                 continue;
 
             /* The spare has to hold everything the dead disk held. */
@@ -824,10 +953,7 @@ dac960_hot_spare(dac960_t *dev)
                 dac960_log("DAC960: hot spare %d:%d takes over from %d:%d\n", sc, st, chan, targ);
                 spare[3] = PD_WRONLY;
                 dac960_cfg_save(dev);
-                if (dac960_rebuild_disk(dev, sc, st) != STS_OK)
-                    dac960_scan_map(dev);
-                /* The map has changed under this loop; start over. */
-                dac960_hot_spare(dev);
+                dac960_rebuild_start(dev, sc, st, RB_STANDBY);
                 return;
             }
         }
@@ -842,10 +968,43 @@ dac960_scan(dac960_t *dev)
         dac960_hot_spare(dev);
 }
 
+/* Opcode 09h waits for the rebuild; 16h starts it and returns. */
 static uint16_t
-dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox)
+dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox, int wait)
 {
-    return dac960_rebuild_disk(dev, mbox[2], mbox[3]);
+    const uint16_t status = dac960_rebuild_start(dev, mbox[2], mbox[3], RB_BACKGROUND);
+
+    if ((status != STS_OK) || !wait)
+        return status;
+
+    while (dev->rb_active)
+        dac960_rebuild_step(dev, DAC_REBUILD_ROWS);
+
+    return (dac960_pd(dev, mbox[2], mbox[3])[3] == PD_ONLINE) ? STS_OK : STS_REBUILD_FAILED;
+}
+
+/* Opcode 0Ch: which system drive is being rebuilt, its size, and how many
+   blocks are still to do. DACMCF turns the last two into a percentage. */
+static uint16_t
+dac960_cmd_rebuild_stat(dac960_t *dev, uint32_t addr)
+{
+    uint8_t  out[12];
+    uint32_t rows;
+
+    if (!dev->rb_active)
+        return STS_INVALID;
+
+    dac960_scan_map(dev);
+    if (!dac960_rebuild_next(dev))
+        return STS_INVALID;
+
+    rows = dev->sd[dev->rb_sd].arm[dev->rb_arm].size / DAC_STRIPE;
+    dac960_put32(&out[0], dev->rb_sd);
+    dac960_put32(&out[4], dev->sd[dev->rb_sd].size);
+    dac960_put32(&out[8], (uint32_t) (((uint64_t) dev->sd[dev->rb_sd].size * (rows - dev->rb_row)) / rows));
+    dma_bm_write(addr, out, sizeof(out), 1);
+
+    return STS_OK;
 }
 
 static uint16_t
@@ -866,6 +1025,7 @@ dac960_cmd_enquiry_old(dac960_t *dev, uint32_t addr)
     enq[39] = 32; /* free state-change entries; DACMCF refuses to run below 14 */
     enq[40] = 99; /* firmware minor */
     enq[41] = 1;  /* firmware major */
+    enq[42] = dev->rb_active;    /* rebuild flag */
     enq[43] = DAC_QUEUE_LEN / 2; /* maximum concurrent commands */
 
     dma_bm_write(addr, enq, sizeof(enq), 1);
@@ -1076,7 +1236,7 @@ dac960_execute(dac960_t *dev)
             break;
         case CMD_REBUILD:
         case CMD_REBUILD_ASYNC:
-            status = dac960_cmd_rebuild(dev, mbox);
+            status = dac960_cmd_rebuild(dev, mbox, mbox[0] == CMD_REBUILD);
             break;
         case CMD_WRITE_CONFIG_OLD:
             status = dac960_cmd_write_config(dev, addr);
@@ -1098,9 +1258,7 @@ dac960_execute(dac960_t *dev)
             break;
         }
         case CMD_REBUILD_STAT:
-            /* Rebuilds finish before their command does, so none is ever
-               in progress; DACMCF then checks the disk's state instead. */
-            status = STS_INVALID;
+            status = dac960_cmd_rebuild_stat(dev, addr);
             break;
         case CMD_DCDB:
             status = dac960_cmd_dcdb(dev, addr);
@@ -1311,6 +1469,7 @@ dac960_mca_init(const device_t *info)
     mem_mapping_disable(&dev->mapping);
 
     timer_add(&dev->timer, dac960_timer, dev, 0);
+    timer_add(&dev->rb_timer, dac960_rebuild_timer, dev, 0);
 
     /* Adapter ID 8Fxxh; the low byte selects the board variant. */
     dev->pos_regs[0] = info->local & 0xff;
@@ -1325,6 +1484,10 @@ dac960_mca_init(const device_t *info)
 static void
 dac960_close(void *priv)
 {
+    dac960_t *dev = (dac960_t *) priv;
+
+    timer_disable(&dev->timer);
+    timer_disable(&dev->rb_timer);
     free(priv);
 }
 
