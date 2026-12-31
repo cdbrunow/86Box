@@ -737,7 +737,10 @@ dac960_scan_map(dac960_t *dev)
             arm->size  = dac960_get32(&a[12]);
             arm->chan  = a[4];
             arm->targ  = a[5];
-            if ((a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) && (dac960_disk_size(dev, arm->id) >= (arm->start + arm->size))) {
+            /* The sum is taken in 64 bits: the guest writes these values,
+               and a start near 2^32 must not wrap round to a small end. */
+            if ((a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) &&
+                ((uint64_t) dac960_disk_size(dev, arm->id) >= ((uint64_t) arm->start + arm->size))) {
                 arm->ok = (dac960_pd(dev, a[4], a[5])[3] == PD_ONLINE);
                 arm->wr = (dac960_pd(dev, a[4], a[5])[3] == PD_WRONLY);
             }
@@ -968,7 +971,7 @@ dac960_hot_spare(dac960_t *dev)
         for (uint8_t k = 0; k < sd->narms; k++) {
             const uint8_t chan = sd->arm[k].chan;
             const uint8_t targ = sd->arm[k].targ;
-            uint32_t      need = 0;
+            uint64_t      need = 0;
 
             if (sd->arm[k].ok || (chan >= DAC_CHANNELS) || (targ >= DAC_TARGETS))
                 continue;
@@ -986,14 +989,14 @@ dac960_hot_spare(dac960_t *dev)
             for (uint8_t j = 0; j < dev->nsys; j++)
                 for (uint8_t m = 0; m < dev->sd[j].narms; m++)
                     if ((dev->sd[j].arm[m].chan == chan) && (dev->sd[j].arm[m].targ == targ))
-                        need = MAX(need, dev->sd[j].arm[m].start + dev->sd[j].arm[m].size);
+                        need = MAX(need, (uint64_t) dev->sd[j].arm[m].start + dev->sd[j].arm[m].size);
 
             for (uint8_t s = 0; s < CFG_PD_COUNT; s++) {
                 uint8_t      *spare = &dev->cfg[CFG_PD_OFFSET + (s * CFG_PD_SIZE)];
                 const uint8_t sc    = s / DAC_TARGETS;
                 const uint8_t st    = s % DAC_TARGETS;
 
-                if (!spare[0] || (spare[3] != PD_STANDBY) || (dac960_disk_size(dev, dac960_id(sc, st)) < need))
+                if (!spare[0] || (spare[3] != PD_STANDBY) || ((uint64_t) dac960_disk_size(dev, dac960_id(sc, st)) < need))
                     continue;
 
                 for (uint8_t j = 0; j < MIN(dev->cfg[0], DAC_MAX_SYSDRIVES); j++) {
