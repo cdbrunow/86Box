@@ -15,7 +15,8 @@ once with each of several video cards. For each card:
        still a text mode
     f  the start address and the cursor moved by the card's registers, the BIOS
        not told, as Linux's console scrolls: `text` and `wait text` give what
-       the card shows, and the cursor where it is; BIOS mode 3 brings the
+       is there, row by row of the BIOS's width whatever the card's row offset
+       is, and the cursor where it is; BIOS mode 3 brings the
        guest's screen back
 
 A CGA, which isn't an SVGA card and has no mode 13h, runs a only: its answers

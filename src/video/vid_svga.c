@@ -110,7 +110,10 @@ svga_in_graphics_mode(void)
    not by the BIOS's word for it: a system that drives the card itself, as Linux
    does, moves that and tells the BIOS nothing. Fills in cols x rows characters
    and attributes, and the cursor's place; one that is off the screen is given
-   as the first column of the row under it. Returns 0 without an SVGA card. */
+   as the first column of the row under it. The rows follow one another by the
+   cols given, the BIOS's, and not by the card's row offset: a TVGA8900 beside a
+   board's own video is left with twice as much. Returns 0 without an SVGA
+   card. */
 int
 svga_text_screen(int cols, int rows, uint8_t *cells, int *cur_row, int *cur_col)
 {
@@ -128,9 +131,8 @@ svga_text_screen(int cols, int rows, uint8_t *cells, int *cur_row, int *cur_col)
     *cur_row = rows;
     *cur_col = 0;
     for (int r = 0; r < rows; r++) {
-        uint32_t memaddr = shift ? (svga->memaddr_latch << 2) : svga->memaddr_latch;
+        uint32_t memaddr = (shift ? (svga->memaddr_latch << 2) : svga->memaddr_latch) + (r * cols * 4);
 
-        memaddr += r * (shift ? (svga->rowoffset << 3) : svga->rowoffset);
         for (int c = 0; c < cols; c++, memaddr += 4) {
             uint32_t addr;
 

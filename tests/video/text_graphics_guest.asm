@@ -12,7 +12,8 @@
 ;      programs do while the card stays in a text mode; `t` ends it
 ;   s  "SCROLLED" written in the second line of the memory at B8000h + 8000,
 ;      the card's start address moved there and its cursor put on the S, by
-;      the registers: the BIOS isn't told, as Linux's console doesn't
+;      the registers: the BIOS isn't told, as Linux's console doesn't. The
+;      row offset is doubled, as some cards are left with
 ;
 ; Each key is answered with the letter at 0040:00F0 (the intra-application
 ; area) once it is done. The screen says "TEXTGFX READY".
@@ -70,7 +71,7 @@ start:
         stosb
         loop    .char
         mov     dx, 3D4h
-        mov     cx, 4
+        mov     cx, 5
         mov     si, start4000
 .crtc:  lodsw
         out     dx, ax
@@ -152,8 +153,8 @@ indexed:
 
 banner: db      "TEXTGFX READY", 0
 moved:  db      "SCROLLED"
-start4000:                              ; CRTC 0Ch to 0Fh: 4000, 4080
-        db      0Ch, 0Fh, 0Dh, 0A0h, 0Eh, 0Fh, 0Fh, 0F0h
+start4000:                              ; CRTC 0Ch to 0Fh: 4000, 4080; 13h: twice 80
+        db      0Ch, 0Fh, 0Dh, 0A0h, 0Eh, 0Fh, 0Fh, 0F0h, 13h, 50h
 
 regs3:  db      67h
         db      00h, 03h, 00h, 02h
