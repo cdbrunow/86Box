@@ -817,12 +817,16 @@ dac960_cmd_read_config(dac960_t *dev, uint32_t addr)
 
 /* Move to the next arm that needs rebuilding, starting from the current
    position. Returns 1 if there is one, 0 when none is left, and -1 if one
-   is left that cannot be rebuilt because its system drive has lost a
-   second member: the disk must not come online with nothing restored. */
+   is left that cannot be rebuilt: its system drive has lost a second
+   member, the disk being rebuilt has gone, or the disk is too small for
+   its share. The disk must not come online with nothing restored. */
 static int
 dac960_rebuild_next(dac960_t *dev)
 {
     const uint8_t id = dac960_id(dev->rb_chan, dev->rb_targ);
+
+    if (!dac960_disk_present(dev, id))
+        return -1;
 
     for (; dev->rb_sd < dev->nsys; dev->rb_sd++, dev->rb_arm = 0, dev->rb_row = 0) {
         const dac960_sd_t *sd = &dev->sd[dev->rb_sd];
@@ -841,7 +845,11 @@ dac960_rebuild_next(dac960_t *dev)
         for (; dev->rb_arm < sd->narms; dev->rb_arm++, dev->rb_row = 0) {
             const dac960_arm_t *arm = &sd->arm[dev->rb_arm];
 
-            if ((arm->id == id) && !arm->ok && arm->wr && (dev->rb_row < (arm->size / DAC_STRIPE)))
+            if ((arm->id != id) || arm->ok)
+                continue;
+            if (!arm->wr)
+                return -1;
+            if (dev->rb_row < (arm->size / DAC_STRIPE))
                 return 1;
         }
     }
@@ -1077,13 +1085,19 @@ dac960_cmd_rebuild_stat(dac960_t *dev, uint32_t addr)
 {
     uint8_t  out[12];
     uint32_t rows;
+    int      more;
 
     if (!dev->rb_active)
         return STS_INVALID;
 
     dac960_scan_map(dev);
-    if (dac960_rebuild_next(dev) <= 0)
+    more = dac960_rebuild_next(dev);
+    if (more <= 0) {
+        /* Finish it now, so that the disk's state is settled when the
+           host looks at it next: DACMCF checks it with 14h. */
+        dac960_rebuild_end(dev, more == 0);
         return STS_INVALID;
+    }
 
     rows = dev->sd[dev->rb_sd].arm[dev->rb_arm].size / DAC_STRIPE;
     dac960_put32(&out[0], dev->rb_sd);
@@ -1224,9 +1238,14 @@ dac960_cmd_device_state_old(dac960_t *dev, const uint8_t *mbox)
 
     size = dac960_disk_size(dev, id);
     if (size != 0) {
+        const uint8_t *pd = dac960_pd(dev, mbox[2], mbox[3]);
+
         st[0] = 0x01; /* present */
         st[1] = 0x01; /* disk */
-        st[3] = 0x03; /* online */
+        /* A disk in the configuration reports the state kept there: dead,
+           write-only, online or standby, the same values as Linux's
+           DAC960_V1_PhysicalDeviceState_T. Any other disk is online. */
+        st[3] = (dev->cfg_valid && pd[0]) ? pd[3] : PD_ONLINE;
         /* The firmware deals in whole megabytes of a disk. */
         dac960_put32(&st[8], size & ~0x7ffU);
     }
