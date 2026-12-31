@@ -718,12 +718,14 @@ dac960_scan_map(dac960_t *dev)
     if (changed)
         dac960_cfg_save(dev);
 
+    changed   = 0;
     dev->nsys = MIN(dev->cfg[0], DAC_MAX_SYSDRIVES);
     for (uint8_t i = 0; i < dev->nsys; i++) {
-        const uint8_t *c       = &dev->cfg[CFG_SD_OFFSET + (i * CFG_SD_SIZE)];
-        dac960_sd_t   *sd      = &dev->sd[i];
-        uint8_t        missing = 0;
-        uint32_t       arm_min = 0xffffffff;
+        uint8_t     *c       = &dev->cfg[CFG_SD_OFFSET + (i * CFG_SD_SIZE)];
+        dac960_sd_t *sd      = &dev->sd[i];
+        uint8_t      missing = 0;
+        uint8_t      lost    = 0;
+        uint32_t     arm_min = 0xffffffff;
 
         sd->level = c[1] & 0x7f;
         sd->narms = MIN(c[2], DAC_MAX_ARMS);
@@ -746,6 +748,9 @@ dac960_scan_map(dac960_t *dev)
             }
             if (!arm->ok)
                 missing++;
+            if ((a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) && dac960_pd(dev, a[4], a[5])[0] &&
+                ((dac960_pd(dev, a[4], a[5])[3] == PD_DEAD) || (dac960_pd(dev, a[4], a[5])[3] == PD_WRONLY)))
+                lost = 1;
             if (arm->size < arm_min)
                 arm_min = arm->size;
         }
@@ -767,20 +772,75 @@ dac960_scan_map(dac960_t *dev)
             sd->state = SD_CRITICAL;
         else
             sd->state = SD_OFFLINE;
+
+        /* A drive that went offline because a member's contents are gone
+           (dead, or write-only while it is rebuilt for another drive) has
+           lost data, and stays offline when its disks are all back: a
+           RAID 0 drive on a disk rebuilt for a mirror would otherwise come
+           back with that disk's share of it blank. The state byte keeps
+           the fact in the stored configuration until the drive is deleted
+           and created again (see dac960_cmd_write_config). */
+        if (c[0] == SD_OFFLINE)
+            sd->state = SD_OFFLINE;
+        else if ((sd->state == SD_OFFLINE) && lost) {
+            c[0]    = SD_OFFLINE;
+            changed = 1;
+        }
     }
+    if (changed)
+        dac960_cfg_save(dev);
+}
+
+/* Whether two system drive entries of the configuration describe the same
+   drive: level, arms, and where each arm is. The write-back flag and the
+   creation date may differ. */
+static int
+dac960_sd_same(const uint8_t *a, const uint8_t *b)
+{
+    if (((a[1] & 0x7f) != (b[1] & 0x7f)) || (a[2] != b[2]))
+        return 0;
+
+    for (uint8_t k = 0; k < MIN(a[2], DAC_MAX_ARMS); k++) {
+        if (memcmp(a + 4 + (k * CFG_ARM_SIZE) + 4, b + 4 + (k * CFG_ARM_SIZE) + 4, 12) != 0)
+            return 0;
+    }
+
+    return 1;
 }
 
 /* Opcode 06h: the setup utility hands over a complete configuration. */
 static uint16_t
 dac960_cmd_write_config(dac960_t *dev, uint32_t addr)
 {
+    uint8_t       old[CFG_SIZE];
+    const uint8_t old_valid = dev->cfg_valid;
+
     /* A rebuild in progress is abandoned; if the new configuration still
        has the disk as write-only, it starts again from the beginning. */
     dev->rb_active = 0;
     timer_disable(&dev->rb_timer);
 
+    memcpy(old, dev->cfg, CFG_SIZE);
     dma_bm_read(addr, dev->cfg, CFG_SIZE, 1);
     dev->cfg_valid = 1;
+
+    /* A drive that has lost data stays offline across a rewrite that
+       keeps it as it was, whatever state byte the utility sends for it:
+       only deleting it and creating it again brings it back. A drive is
+       matched by its definition, not its slot, since deleting another
+       drive moves it. */
+    if (old_valid) {
+        for (uint8_t i = 0; i < MIN(dev->cfg[0], DAC_MAX_SYSDRIVES); i++) {
+            uint8_t *c = &dev->cfg[CFG_SD_OFFSET + (i * CFG_SD_SIZE)];
+
+            for (uint8_t j = 0; j < MIN(old[0], DAC_MAX_SYSDRIVES); j++) {
+                const uint8_t *o = &old[CFG_SD_OFFSET + (j * CFG_SD_SIZE)];
+
+                if ((o[0] == SD_OFFLINE) && dac960_sd_same(o, c))
+                    c[0] = SD_OFFLINE;
+            }
+        }
+    }
     dac960_cfg_save(dev);
     dac960_scan(dev);
 
