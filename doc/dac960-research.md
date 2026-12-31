@@ -457,4 +457,16 @@ normally. This is not a card issue.
 - DACMCF: backup/restore configuration to diskette, Format drive.
 - IBM's own `RAIDCF34.EXE`; the Mylex `DMC960.ADD` (the IBM driver was used).
 - EISA and PCI front ends.
+- **Later: RAID parameters (Config2, opcodes 3Dh/3Ch).** Currently refused
+  with 0104h, so DACMCF's "Change RAID parameters" says "not supported".
+  Needs the 1.x block layout confirmed against DACMCF (the Linux and FreeBSD
+  structures describe later firmware), a configurable stripe size in the
+  RAID mapping (now fixed at 8 KB), and the rebuild rate wired to the
+  background rebuild speed. Do not store the settings without honouring
+  them.
+- **Later: realistic I/O timing.** Every command completes 200 microseconds
+  of emulated time after it is issued, whatever its size, and the per-disk
+  speed profile 86Box offers (`scsi_device_get_callback`, as the other SCSI
+  controllers use) is ignored. The card is therefore far faster than real
+  hardware.
 - The stub harnesses and automation scripts are not in the repository.
