@@ -1125,7 +1125,8 @@ dac960_hot_spare(dac960_t *dev)
         for (uint8_t k = 0; k < sd->narms; k++) {
             const uint8_t chan = sd->arm[k].chan;
             const uint8_t targ = sd->arm[k].targ;
-            uint64_t      need = 0;
+            uint64_t      need    = 0;
+            uint8_t       blocked = 0;
 
             if (sd->arm[k].ok || (chan >= DAC_CHANNELS) || (targ >= DAC_TARGETS))
                 continue;
@@ -1137,6 +1138,22 @@ dac960_hot_spare(dac960_t *dev)
                 return;
             }
             if (dac960_pd(dev, chan, targ)[3] != PD_DEAD)
+                continue;
+
+            /* If a RAID 1 or RAID 5 drive that is offline also uses the
+               dead disk, the rebuild would fail at once and the spare end
+               up dead in its place, and the next spare after it. Leave
+               the spares alone until that drive has been deleted. */
+            for (uint8_t j = 0; j < dev->nsys; j++) {
+                const dac960_sd_t *o = &dev->sd[j];
+
+                if (((o->level != 1) && (o->level != 5)) || (o->state != SD_OFFLINE))
+                    continue;
+                for (uint8_t m = 0; m < o->narms; m++)
+                    if ((o->arm[m].chan == chan) && (o->arm[m].targ == targ))
+                        blocked = 1;
+            }
+            if (blocked)
                 continue;
 
             /* The spare has to hold everything the dead disk held. */
