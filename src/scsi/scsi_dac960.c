@@ -804,17 +804,25 @@ dac960_scan_map(dac960_t *dev)
         else
             sd->state = SD_OFFLINE;
 
-        /* A drive that went offline because more members' contents are
-           gone (dead, or write-only while rebuilt for another drive) than
-           its level can stand has lost data, and stays offline when its
-           disks are all back: a RAID 0 drive on a disk rebuilt for a mirror
-           would otherwise come back with that disk's share of it blank.
-           A member that is only not answering for now loses nothing. The
-           state byte keeps the fact in the stored configuration until the
-           drive is deleted and created again (see dac960_cmd_write_config). */
-        if (c[0] == SD_OFFLINE)
+        /* A RAID 1 or RAID 5 drive that went offline because more than one
+           member's contents are gone (dead, or write-only while being
+           rebuilt) has lost data for good, and stays offline even if its
+           disks are all set online again. A member that is only not
+           answering for now loses nothing. The state byte keeps the fact
+           in the stored configuration until the drive is deleted and
+           created again (see dac960_cmd_write_config).
+
+           A RAID 0 drive gets no such mark, and one found in an older
+           file is ignored: it is offline while one of its disks is dead
+           or write-only, and comes back when that disk is online again,
+           whether rebuilt for a redundant drive that shares it or set
+           online by the host with 10h, with that disk's share of the data
+           gone. IBM's DACMCF does the same: after a successful rebuild it
+           marks every drive with an arm on the disk Good, whatever its
+           level. */
+        if (redundant && (c[0] == SD_OFFLINE))
             sd->state = SD_OFFLINE;
-        else if ((sd->state == SD_OFFLINE) && (lost > redundant)) {
+        else if (redundant && (sd->state == SD_OFFLINE) && (lost > 1)) {
             c[0]    = SD_OFFLINE;
             changed = 1;
         }
