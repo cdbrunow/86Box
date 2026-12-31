@@ -462,14 +462,19 @@ dac960_disk_present(const dac960_t *dev, uint8_t id)
     return scsi_device_present((scsi_device_t *) &scsi_devices[dev->bus][id]) && (scsi_devices[dev->bus][id].type == SCSI_FIXED_DISK);
 }
 
-/* Size of a disk in sectors, or 0 if it does not answer. */
+/* Size of a disk in sectors, or 0 if it does not answer. A disk put in
+   while the machine runs answers its first command with a unit attention,
+   which a controller takes in its stride: the command is tried once more. */
 static uint32_t
 dac960_disk_size(dac960_t *dev, uint8_t id)
 {
     uint8_t cdb[12] = { 0x25 }; /* READ CAPACITY (10) */
     uint8_t cap[8]  = { 0 };
 
-    if (!dac960_disk_present(dev, id) || (dac960_scsi(dev, id, cdb, NULL, cap, 8) != SCSI_STATUS_OK))
+    if (!dac960_disk_present(dev, id))
+        return 0;
+    if ((dac960_scsi(dev, id, cdb, NULL, cap, 8) != SCSI_STATUS_OK) &&
+        (dac960_scsi(dev, id, cdb, NULL, cap, 8) != SCSI_STATUS_OK))
         return 0;
 
     return (((uint32_t) cap[0] << 24) | (cap[1] << 16) | (cap[2] << 8) | cap[3]) + 1;

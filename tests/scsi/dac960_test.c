@@ -230,6 +230,7 @@ scsi_device_t scsi_devices[SCSI_BUS_MAX][SCSI_ID_MAX];
 typedef struct {
     int      present;
     int      fail; /* every command fails */
+    int      ua;   /* the next command reports a unit attention */
     uint32_t sectors;
     uint8_t *data;
     uint32_t pend_lba;
@@ -286,6 +287,11 @@ scsi_device_command_phase0(scsi_device_t *d, uint8_t *cdb)
     d->status = SCSI_STATUS_OK;
     if (k->fail)
         goto check;
+    /* As 86Box's disk does after it is put in while the machine runs. */
+    if (k->ua && (cdb[0] != 0x03) && (cdb[0] != 0x12)) {
+        k->ua = 0;
+        goto check;
+    }
     switch (cdb[0]) {
         case 0x25: /* READ CAPACITY */
             setbuf_(d, 8);
@@ -377,6 +383,7 @@ disk_new(uint8_t id, uint32_t sectors)
     disks[id].data           = calloc(sectors, 512);
     disks[id].present        = 1;
     disks[id].fail           = 0;
+    disks[id].ua             = 0;
     scsi_devices[0][id].type = SCSI_FIXED_DISK;
     if (commons[id] == NULL)
         commons[id] = calloc(1, sizeof(scsi_common_t));
@@ -1045,6 +1052,26 @@ t_member_not_answering(uint8_t level, int n)
     printf("ok   %s, a member not answering for a while\n", name);
 }
 
+/* A disk put back in while the machine runs reports a unit attention on its
+   first command. The card must not take that for a missing disk: here the
+   last good member of a mirror is reseated before the card next looks. */
+static void
+t_unit_attention(void)
+{
+    uint8_t st;
+
+    setup_drive(1, 2);
+    disks[1].present = 0;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "unit attention: critical");
+    disks[0].ua = 1;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "unit attention: drive %02x, not critical", g_sd_state(0));
+    CHECK(verify_all(0) == 0, "unit attention: data");
+    disks[0].ua = 1;
+    st = dev_state(0);
+    CHECK(st == PD_ONLINE, "unit attention: 14h reports %02x", st);
+    printf("ok   unit attention from a disk put back in\n");
+}
+
 static void
 t_hot_spare(void)
 {
@@ -1479,6 +1506,7 @@ main(int argc, char **argv)
     t_raid0_disk_replaced();
     t_member_not_answering(5, 3);
     t_member_not_answering(1, 2);
+    t_unit_attention();
     t_hot_spare();
     t_restart();
     t_nvr(rounds);
