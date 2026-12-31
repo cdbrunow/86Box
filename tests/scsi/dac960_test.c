@@ -1313,6 +1313,45 @@ t_host_ffh(void)
     printf("ok   FFh from the host and the card's own mark\n");
 }
 
+/* 09h whose disk fails while a hot spare is free to take its place: the
+   spare takes over as the rebuild ends, in the background, and 09h still
+   reports its own disk's failure. Before, 09h waited for the spare's
+   rebuild as well and returned 0000h with its disk dead. */
+static void
+t_09h_spare(uint8_t level, int n)
+{
+    const char   *name   = level_name(level, n);
+    const uint8_t victim = ids7[n - 1];
+    uint16_t      st;
+
+    fresh();
+    for (int k = 0; k < n; k++)
+        disk_new(ids7[k], DSZ);
+    cfg_clear();
+    cfg_sd(0, level, n, ids7, 0, DSZ);
+    cfg_spare(12); /* defined but not plugged in until after the loss */
+    cfg_write();
+    shadow_reset();
+    fill(0);
+    disks[victim].present = 0;
+    enquiry();
+    CHECK(g_pd_state(victim) == PD_DEAD, "%s, 09h and a spare: disk dead", name);
+    disk_new(12, DSZ);
+    disk_new(victim, DSZ);
+    disks[victim].fail_write = 1;
+    st = rebuild(victim, 1);
+    CHECK(st == ST_REBUILD_NEW_BAD, "%s, 09h and a spare: 09h returns %04x, not 0004h", name, st);
+    CHECK(g_pd_state(victim) == PD_DEAD, "%s, 09h and a spare: disk %02x, not dead", name, g_pd_state(victim));
+    CHECK(dev->rb_active == RB_STANDBY, "%s, 09h and a spare: takeover not running in the background (%d)", name,
+          dev->rb_active);
+    run_rebuild();
+    CHECK(g_pd_state(12) == PD_ONLINE, "%s, 09h and a spare: spare %02x, not online", name, g_pd_state(12));
+    CHECK(g_sd_state(0) == SD_ONLINE, "%s, 09h and a spare: drive %02x, not online", name, g_sd_state(0));
+    CHECK(verify_all(0) == 0, "%s, 09h and a spare: data", name);
+    CHECK(raw_check(0) == 0, "%s, 09h and a spare: parity or mirror", name);
+    printf("ok   %s, 09h fails while a spare takes over\n", name);
+}
+
 /* A hot spare is not spent where the rebuild can't succeed: the dead disk
    is shared by a critical mirror and by a RAID 5 that has lost a second
    member. Both spares stay in standby until the RAID 5 is deleted; then
@@ -1875,6 +1914,9 @@ main(int argc, char **argv)
     t_made_online();
     t_host_ffh();
     t_spare_not_wasted();
+    t_09h_spare(5, 3);
+    t_09h_spare(1, 2);
+    t_09h_spare(1, 3);
     t_member_not_answering(5, 3);
     t_member_not_answering(1, 2);
     t_unit_attention();

@@ -197,6 +197,7 @@ staying offline whatever the host writes, an FFh from the host not being
 kept, a member of a critical drive that stops answering for a while
 or reports a unit attention after it is put back in, hot-spare takeover,
 spares kept back from a takeover that can't succeed,
+a 09h whose disk fails while a spare takes its place,
 restarts, old, short, long and corrupt NVR files,
 arms of unequal size, a full completion queue, a short direct-CDB write, and
 random configurations and mailboxes. `dac960_tests [seed [rounds]]` picks the

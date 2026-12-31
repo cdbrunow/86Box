@@ -976,14 +976,21 @@ dac960_rebuild_next(dac960_t *dev)
 static void
 dac960_rebuild_end(dac960_t *dev, int ok)
 {
+    uint16_t status;
+
     if (ok)
         dev->rb_status = STS_OK;
+    status = dev->rb_status;
     dac960_pd(dev, dev->rb_chan, dev->rb_targ)[3] = ok ? PD_ONLINE : PD_DEAD;
     dev->rb_active = 0;
     timer_disable(&dev->rb_timer);
     dac960_cfg_save(dev);
     dac960_log("DAC960: rebuild of %d:%d %s\n", dev->rb_chan, dev->rb_targ, ok ? "complete" : "failed");
     dac960_scan(dev);
+    /* The scan may have started a hot spare's takeover, which can refuse
+       at once and set a code of its own. This is still the result of the
+       rebuild that has just ended. */
+    dev->rb_status = status;
 }
 
 /* Rebuild up to this many rows. */
@@ -1215,7 +1222,10 @@ dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox, int wait)
     if ((status != STS_OK) || !wait)
         return status;
 
-    while (dev->rb_active)
+    /* Wait for this disk's rebuild only. If it fails, a hot spare may take
+       the disk's place as it ends; that takeover goes on in the background,
+       as after 16h, and must not decide what this command returns. */
+    while (dev->rb_active && (dev->rb_chan == mbox[2]) && (dev->rb_targ == mbox[3]))
         dac960_rebuild_step(dev, DAC_REBUILD_ROWS);
 
     return (dac960_pd(dev, mbox[2], mbox[3])[3] == PD_ONLINE) ? STS_OK : dev->rb_status;
