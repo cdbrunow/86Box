@@ -52,6 +52,7 @@ extern "C" {
 #include <86box/mo.h>
 #include <86box/scsi_tape.h>
 #include <86box/fdd.h>
+#include <86box/vmlock.h>
 #include <86box/fdc_ext.h>
 #include <86box/hdc.h>
 #include <86box/gameport.h>
@@ -562,6 +563,10 @@ VMManagerSystem::launch86Box(bool settings)
         args << "--nohook";
     if (start_in_fullscreen)
         args << "--fullscreen";
+    if (start_fast_forward)
+        args << "--fast-forward";
+    if (start_paused)
+        args << "--paused";
     if (!confirm_exit_cmdl)
         args << "--noconfirm";
 #ifdef Q_OS_WINDOWS
@@ -577,6 +582,11 @@ VMManagerSystem::launch86Box(bool settings)
     disconnect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), nullptr, nullptr);
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             [=](const int exitCode, const QProcess::ExitStatus exitStatus) {
+                if ((exitStatus == QProcess::NormalExit) && (exitCode == VM_LOCK_EXIT_BUSY)) {
+                    QMessageBox::warning(this, tr("Virtual machine already running"),
+                                         tr("The virtual machine \"%1\" is already running in another process.").arg(displayName));
+                    return;
+                }
                 if (exitCode != 0 || exitStatus != QProcess::NormalExit) {
                     qInfo().nospace().noquote() << "Abnormal program termination while launching system: exit code " << exitCode << ", exit status " << exitStatus;
                     QMessageBox::critical(this, tr("Virtual machine crash"),
@@ -1106,7 +1116,7 @@ VMManagerSystem::setupVars()
     // Input (Mouse)
     auto mouse_internal_name                       = input_config["mouse_type"];
     auto mouse_dev                                 = mouse_get_from_internal_name(mouse_internal_name.toUtf8().data());
-    auto mouse_dev_name                            = DeviceConfig::DeviceName(mouse_get_device(mouse_dev), mouse_get_internal_name(mouse_dev), 0);
+    auto mouse_dev_name                            = DeviceConfig::MouseName(mouse_dev, ci);
     display_table[VMManager::Display::Name::Mouse] = mouse_dev_name;
 
     // Input (Tablet)

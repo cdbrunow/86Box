@@ -168,6 +168,9 @@ add_library(ui STATIC
     qt_preferencesemulator.cpp
     qt_preferencesemulator.hpp
     qt_preferencesemulator.ui
+    qt_preferencessound.cpp
+    qt_preferencessound.hpp
+    qt_preferencessound.ui
     qt_preferencesinput.cpp
     qt_preferencesinput.hpp
     qt_preferencesinput.ui
@@ -196,6 +199,9 @@ add_library(ui STATIC
     qt_settingsnetwork.cpp
     qt_settingsnetwork.hpp
     qt_settingsnetwork.ui
+
+    qt_slirpforwardingdialog.cpp
+    qt_slirpforwardingdialog.hpp
     qt_settingsports.cpp
     qt_settingsports.hpp
     qt_settingsports.ui
@@ -351,6 +357,16 @@ set(OSD_DIR ${CMAKE_SOURCE_DIR}/src/osd)
 find_path(Vulkan_INCLUDE_DIRS NAMES vulkan/vulkan.h)
 if(NOT Vulkan_INCLUDE_DIRS)
     message(FATAL_ERROR "Vulkan headers (vulkan/vulkan.h) not found")
+endif()
+
+if(RDV2X_DEBUG_MENU AND RDV2X_FOUNDATION AND RDV2X_REGISTER_RESEARCH_CARDS)
+    target_compile_definitions(ui PRIVATE RDV2X_DEBUG_MENU)
+endif()
+
+if(RDV2X_FOUNDATION AND RDV2X_REGISTER_RESEARCH_CARDS)
+    target_sources(ui PRIVATE qt_rdv_video_input.cpp)
+    target_compile_definitions(ui PRIVATE RDV2X_HOST_VIDEO)
+    target_compile_definitions(vid PRIVATE RDV2X_HOST_VIDEO)
 endif()
 
 add_library(osd_backend OBJECT ${OSD_DIR}/imgui/imgui_impl_opengl3.cpp ${OSD_DIR}/imgui/imgui_impl_vulkan.cpp)

@@ -69,6 +69,11 @@ extern void        pcmcia_request_reinsert(int socket);
 extern int         pcmcia_slots_active(void);
 extern void        pcmcia_slots_poll(void);
 extern const char *pcmcia_socket_card_name(int socket);   /* NULL: an empty socket */
+/* The card in the socket now, as pcmcia.c's list has it; 0: none, also in the
+   pause between two cards, where pcmcia_card_type has the one asked for. */
+extern int         pcmcia_socket_card(int socket);
+/* Whether the guest has the socket's card powered (its VCC on). */
+extern int         pcmcia_socket_powered(int socket);
 
 /* The card's IREQ line: 1 = interrupt requested.  The controller steers it
    to the ISA IRQ the driver chose, once the card is in I/O mode. */

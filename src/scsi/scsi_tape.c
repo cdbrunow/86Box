@@ -14,7 +14,12 @@
  *          Copyright 2025-2026 Plamen Ivanov.
  */
 #define _GNU_SOURCE
-#if defined(DEBUG) && !defined(ENABLE_TAPE_LOG)
+/* Explicit tape tracing flags must not bypass release logging policy. */
+#ifdef RELEASE_BUILD
+#    undef ENABLE_TAPE_LOG
+#    undef TAPE_FILE_LOG
+#endif
+#if defined(DEBUG) && !defined(RELEASE_BUILD) && !defined(ENABLE_TAPE_LOG)
 #    define ENABLE_TAPE_LOG 1
 #    define TAPE_FILE_LOG
 #endif
@@ -638,18 +643,41 @@ tape_bus_speed(tape_t *dev)
     return ret;
 }
 
+/*
+   How long the drive takes to move the current command's data to or from the
+   tape, in microseconds, or 0.0 if the command moves none or the drive type
+   has no data rate. The whole command takes that long: no buffer in the drive
+   is emulated.
+ */
+static double
+tape_media_time(const tape_t *dev)
+{
+    const uint32_t rate = tape_drive_types[dev->drv->type].data_rate;
+
+    if ((rate == 0) || (dev->media_len == 0))
+        return 0.0;
+
+    return ((double) dev->media_len * 1000000.0) / (double) rate;
+}
+
 static void
 tape_command_common(tape_t *dev)
 {
+    const double media_time = tape_media_time(dev);
+
     dev->tf->status = BUSY_STAT;
     dev->tf->phase  = 1;
     dev->tf->pos    = 0;
     if (dev->packet_status == PHASE_COMPLETE)
         dev->callback = 0.0;
     else if (dev->drv->bus_type == TAPE_BUS_SCSI)
-        dev->callback = -1.0; /* Speed depends on SCSI controller */
-    else
+        /* Speed depends on SCSI controller, unless the tape sets it */
+        dev->callback = (media_time > 0.0) ? media_time : -1.0;
+    else {
         dev->callback = tape_bus_speed(dev) * (double) (dev->packet_len);
+        if (dev->callback < media_time)
+            dev->callback = media_time;
+    }
 
     tape_set_callback(dev);
 }
@@ -1642,6 +1670,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
 
     dev->packet_len  = 0;
     dev->request_pos = 0;
+    dev->media_len   = 0;
 
     device_identify[7] = dev->id + 0x30;
 
@@ -2037,6 +2066,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
                         tape_log(dev->log, "  filemark after %u blocks, "
                                  "deferring filemark to next read\n", blocks_read);
                         dev->filemark_pending = 1;
+                        dev->media_len = bytes_read;
                         tape_set_buf_len(dev, BufLen, (int32_t *) &total_bytes);
                         tape_data_command_finish(dev, bytes_read, dev->block_size,
                                                  bytes_read, 0);
@@ -2053,6 +2083,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
                         tape_log(dev->log, "  EOD after %u blocks, "
                                  "deferring EOD to next read\n", blocks_read);
                         dev->eot = 1;
+                        dev->media_len = bytes_read;
                         tape_set_buf_len(dev, BufLen, (int32_t *) &total_bytes);
                         tape_data_command_finish(dev, bytes_read, dev->block_size,
                                                  bytes_read, 0);
@@ -2065,6 +2096,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
                 }
 
                 dev->packet_len       = total_bytes;
+                dev->media_len        = total_bytes;
                 dev->requested_blocks = xfer_len;
                 tape_set_buf_len(dev, BufLen, (int32_t *) &dev->packet_len);
                 tape_data_command_finish(dev, total_bytes, dev->block_size, total_bytes, 0);
@@ -2101,6 +2133,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
                     actual_len = (int32_t) xfer_len;
 
                 dev->packet_len       = actual_len;
+                dev->media_len        = rec_len; /* The whole record passes the head. */
                 dev->requested_blocks = 1;
                 tape_set_buf_len(dev, BufLen, &actual_len);
                 tape_data_command_finish(dev, actual_len, actual_len, xfer_len, 0);
@@ -2156,6 +2189,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
                 dev->requested_blocks = xfer_len;
                 dev->sector_len       = xfer_len;
                 dev->packet_len       = total_bytes;
+                dev->media_len        = total_bytes;
 
                 tape_set_buf_len(dev, BufLen, (int32_t *) &dev->packet_len);
                 tape_data_command_finish(dev, total_bytes, dev->block_size, total_bytes, 1);
@@ -2174,6 +2208,7 @@ tape_command(scsi_common_t *sc, const uint8_t *cdb)
                 dev->requested_blocks = 1;
                 dev->sector_len       = 1;
                 dev->packet_len       = xfer_len;
+                dev->media_len        = xfer_len;
 
                 tape_set_buf_len(dev, BufLen, (int32_t *) &dev->packet_len);
                 tape_data_command_finish(dev, xfer_len, xfer_len, xfer_len, 1);
@@ -3203,6 +3238,21 @@ tape_drive_eject(int i)
         default:
             break;
     }
+}
+
+int
+tape_image_create_blank(const char *fn, int medium_type)
+{
+    static const uint8_t eod[4] = { 0xff, 0xff, 0xff, 0xff }; /* TAPE_SIMH_EOD */
+    FILE                *fp     = plat_fopen(fn, "wb");
+    int                  ok;
+
+    if (fp == NULL)
+        return 0;
+
+    /* An empty SIMH tape is just its end-of-data marker. */
+    ok = (medium_type >= TAPE_TYPE_FIRST_QIC117) || (fwrite(eod, 1, sizeof(eod), fp) == sizeof(eod));
+    return (fclose(fp) == 0) && ok;
 }
 
 int

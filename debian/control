@@ -18,7 +18,8 @@ Build-Depends: cmake (>= 3.21),
                ninja-build,
                qt6-tools-dev,
                qt6-base-private-dev,
-               libserialport-dev
+               libserialport-dev,
+               libvdeplug-dev
 Standards-Version: 4.6.0
 Homepage: https://86box.net/
 #Vcs-Browser: https://salsa.debian.org/debian/86box
@@ -29,6 +30,7 @@ Package: 86box
 Architecture: amd64 arm64
 Depends: ${shlibs:Depends},
          ${misc:Depends},
+         libvdeplug-dev
 Recommends: libpcap0.8-dev
 Description: An emulator for classic IBM PC clones
              86Box is a low level x86 emulator that runs older operating systems and software

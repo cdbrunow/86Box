@@ -99,18 +99,31 @@ typedef struct tape_drive_type_t {
     uint8_t     default_media;
     int         drive_type;
     int8_t      supported_media[KNOWN_TAPE_TYPES];
+    uint32_t    data_rate; /* Sustained rate to and from the tape on SCSI and ATAPI,
+                              in bytes per second; 0 = as fast as the bus. */
 } tape_drive_type_t;
 
+/*
+   The data rates are the makers' figures for data that isn't compressed, since
+   no compression is emulated:
+     Viper 150:    112.5 KB/s, "VIPER SCSI 60, 125 & 150 Theory of Operation and
+                   Maintenance Manual" (21981-001, 1989), section 2.4.
+     Python 04687: 400 KB/s, Sun's "DDS-2 Tape Drive Specifications"
+                   (802-5324-10, 1995), for the drive Sun bought as the Conner
+                   CTD8000, which Archive had sold as the Python 4326.
+     C5683A:       3 MB/s, HP's QuickSpecs for the StorageWorks DAT 40.
+   86Box's own two are no real drives and the other buses pace themselves.
+ */
 #define KNOWN_TAPE_DRIVE_TYPES 9
 static const tape_drive_type_t tape_drive_types[KNOWN_TAPE_DRIVE_TYPES] = {
-    { "86BOX",   "TAPE",             "1.00", 0, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
-    { "ARCHIVE", "VIPER 150 21247",  "2.10", 0, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
-    { "86Box",   "DAT-72",           "1.00", 5, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
-    { "ARCHIVE", "Python 04687-XXX", "4.CM", 6, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
-    { "Colorado", "250",             "",    11, TAPE_DRIVE_TYPE_FDC,        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0 } },
-    { "Iomega",  "Ditto 2GB",        "",     7, TAPE_DRIVE_TYPE_LPT,        { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
-    { "Iomega",  "Ditto Max",        "",    10, TAPE_DRIVE_TYPE_LPT,        { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
-    { "Iomega",  "QIC-3020",         "",    15, TAPE_DRIVE_TYPE_LPT,        { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
+    { "86BOX",   "TAPE",             "1.00", 0, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, 0 },
+    { "ARCHIVE", "VIPER 150 21247",  "2.10", 0, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 112500 },
+    { "86Box",   "DAT-72",           "1.00", 5, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 0 },
+    { "ARCHIVE", "Python 04687-XXX", "4.CM", 6, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 400000 },
+    { "Colorado", "250",             "",    11, TAPE_DRIVE_TYPE_FDC,        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0 }, 0 },
+    { "Iomega",  "Ditto 2GB",        "",     7, TAPE_DRIVE_TYPE_LPT,        { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, 0 },
+    { "Iomega",  "Ditto Max",        "",    10, TAPE_DRIVE_TYPE_LPT,        { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, 0 },
+    { "Iomega",  "QIC-3020",         "",    15, TAPE_DRIVE_TYPE_LPT,        { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, 0 },
     /* The real Sun StorEdge DDS-4 tape drive is an OEM'd HP C5683A mechanism -
        Sun rebadged the case/part number but not the drive's own SCSI identity,
        so "HP"/"C5683A" (not "SUN") is what it genuinely reports via INQUIRY.
@@ -124,7 +137,7 @@ static const tape_drive_type_t tape_drive_types[KNOWN_TAPE_DRIVE_TYPES] = {
        a confirmed real C5683A revision string. Supports DDS-2/DDS-3 media in
        addition to native DDS-4, per standard one-generation-back DDS
        compatibility (same pattern as the existing DAT-72 entry above). */
-    { "HP",      "C5683A",           "9905", 4, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+    { "HP",      "C5683A",           "9905", 4, TAPE_DRIVE_TYPE_SCSI_ATAPI, { 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 3000000 },
 };
 
 typedef struct tape_drive_t {
@@ -227,6 +240,8 @@ typedef struct tape_t {
     uint32_t           rec_buf_size;   /* Allocated size of rec_buf. */
     uint32_t           rec_remaining;  /* Bytes remaining in rec_buf. */
     uint32_t           rec_offset;     /* Current read offset in rec_buf. */
+
+    uint32_t           media_len;      /* Bytes the current command moves to or from the tape. */
 } tape_t;
 
 extern tape_drive_t tape_drives[TAPE_NUM];
@@ -247,6 +262,13 @@ extern void tape_insert(tape_t *dev);
 
 extern void tape_global_init(void);
 extern void tape_hard_reset(void);
+
+/* Media types from this one on are QIC-117 floppy-tape and Ditto
+   cartridges, whose cores format a blank (zero-length) image themselves. */
+#define TAPE_TYPE_FIRST_QIC117 7
+
+/* Writes a blank image for a medium type, as "New image" does. */
+extern int  tape_image_create_blank(const char *fn, int medium_type);
 
 /* Bus-agnostic runtime mount/eject, valid for every tape bus. */
 extern int  tape_drive_mount(int i, const char *path, int read_only);

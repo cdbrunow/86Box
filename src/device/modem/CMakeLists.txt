@@ -37,6 +37,8 @@ target_sources(dev PRIVATE
     modem_profile.c
     modem_pnp.c
     modem_flow.c
+    modem_dial_allow.c
+    modem_dial_number.c
 )
 
 if(ENABLE_MODEM_LOG)

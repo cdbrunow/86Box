@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-24 20:44+0000\n"
+"PO-Revision-Date: 2026-11-30 22:13+0000\n"
 "Last-Translator: sharkbyte16 <mjacobs74@protonmail.com>\n"
 "Language-Team: Dutch <https://weblate.86box.net/projects/86box/86box/nl/>\n"
 "Language: nl-NL\n"
@@ -203,6 +203,9 @@ msgstr "Overscan"
 
 msgid "Change contrast for monochrome display"
 msgstr "Contrast wijzigen voor monochroom beeldscherm"
+
+msgid "Disable pixel and line doubling"
+msgstr "Pixel- en lijnverdubbeling uitschakelen"
 
 msgid "&Media"
 msgstr "&Media"
@@ -453,21 +456,13 @@ msgstr "%1 MHz"
 msgid "FPU:"
 msgstr "FPU:"
 
-msgid "Memory-mapped floating-point coprocessor at C0000000h. Compatible programs can use it alongside or in place of a 387."
-msgstr ""
-"Geheugengemapte floatingpoint-coprocessor op C0000000h. Compatibele "
-"programma's kunnen deze naast of in plaats van een 387 gebruiken."
+msgid "Weitek WTL 3167/4167 coprocessor"
+msgstr "Weitek WTL 3167/4167 coprocessor"
 
-msgid "Weitek WTL 3167 coprocessor"
-msgstr "Weitek WTL 3167 coprocessor"
-
-msgid "Memory-mapped floating-point coprocessor at C0000000h for compatible 486 software."
+msgid "Memory-mapped floating-point coprocessor at C0000000h for compatible 386/486 software."
 msgstr ""
-"Geheugengemapte floatingpoint-coprocessor op C0000000h voor compatibele 486 "
+"Geheugengemapte floatingpoint-coprocessor op C0000000h voor compatibele 386/486 "
 "software."
-
-msgid "Weitek WTL 4167 coprocessor"
-msgstr "Weitek WTL 4167 coprocessor"
 
 msgid "Internal"
 msgstr "Geïntegreerd"
@@ -532,23 +527,8 @@ msgstr "Dynamische recompiler is actief"
 msgid "Dynamic recompiler is inactive"
 msgstr "Dynamische recompiler is niet actief"
 
-msgid "Accurate FPU environment on the dynamic recompiler"
-msgstr "Nauwkeurige FPU-omgeving voor de dynamische recompiler"
-
-msgid "Block linking on the dynamic recompiler"
-msgstr "Blokkoppeling in de dynamische recompiler"
-
 msgid "Debug registers on 486 and later processors"
 msgstr "Debug registers op 486 and latere processoren"
-
-msgid "CPU frame size"
-msgstr "CPU framegrootte"
-
-msgid "Larger frames (less smooth)"
-msgstr "Grotere frames (minder vloeiend)"
-
-msgid "Smaller frames (smoother)"
-msgstr "Kleinere frames (vloeiender)"
 
 msgid "Video:"
 msgstr "Video:"
@@ -560,13 +540,13 @@ msgid "Monitor"
 msgstr "Monitor"
 
 msgid "Voodoo 1 or 2 Graphics"
-msgstr "Voodoo 1 of 2 graphics"
+msgstr "Voodoo 1 of 2 Graphics"
 
 msgid "IBM 8514/A Graphics"
-msgstr "IBM 8514/A-graphics"
+msgstr "IBM 8514/A Graphics"
 
 msgid "XGA Graphics"
-msgstr "XGA-graphics"
+msgstr "XGA Graphics"
 
 msgid "IBM PS/55 Display Adapter Graphics"
 msgstr "IBM PS/55 Display Adapter Graphics"
@@ -665,10 +645,10 @@ msgid "Internal LPT ECP DMA:"
 msgstr "Interne LPT ECP DMA:"
 
 msgid "Floppy disk controller:"
-msgstr "Floppy disk controller:"
+msgstr "Diskettecontroller:"
 
 msgid "CD-ROM controller:"
-msgstr "CD-ROM controller:"
+msgstr "Cd-rom controller:"
 
 msgid "Mitsumi interface"
 msgstr "Mitsumi-interface"
@@ -820,7 +800,7 @@ msgid "Block Size:"
 msgstr "Blokgrootte:"
 
 msgid "Floppy drives"
-msgstr "Floppy-schijfstations"
+msgstr "Diskettestations"
 
 msgid "5.25\" 180k"
 msgstr "5,25\" 180k"
@@ -868,7 +848,7 @@ msgid "CD-ROM drives"
 msgstr "Cd-romstations"
 
 msgid "CD-ROM:"
-msgstr "CD-ROM:"
+msgstr "Cd-rom:"
 
 msgid "MO drives"
 msgstr "MO-stations"
@@ -1107,22 +1087,19 @@ msgid "Disks:"
 msgstr "Schijven:"
 
 msgid "Floppy:"
-msgstr "Floppy:"
+msgstr "Diskette:"
 
 msgid "Controllers:"
 msgstr "Controllers:"
 
 msgid "Floppy & CD-ROM drives"
-msgstr "Floppy- en Cd-romstations"
+msgstr "Diskette- en cd-romstations"
 
 msgid "Other removable devices"
 msgstr "Andere verwijderbare apparaten"
 
 msgid "Other peripherals"
 msgstr "Andere randapparatuur"
-
-msgid "empty"
-msgstr "leeg"
 
 msgid "CompactFlash: %1 (write-protected)"
 msgstr "CompactFlash: %1 (Beveiligd tegen schrijven)"
@@ -1308,10 +1285,10 @@ msgid "%1 MB (CHS: %2, %3, %4)"
 msgstr "%1 MB (CHS: %2, %3, %4)"
 
 msgid "Floppy %1 (%2): %3"
-msgstr "Floppy %1 (%2): %3"
+msgstr "Diskette %1 (%2): %3"
 
 msgid "&Floppy %1 (%2): %3"
-msgstr "&Floppy %1 (%2): %3"
+msgstr "&Diskette %1 (%2): %3"
 
 msgid "Advanced sector images"
 msgstr "Geavanceerde sector-schijfkopieën"
@@ -1374,7 +1351,7 @@ msgid "&Check for updates…"
 msgstr "&Controleren op updates…"
 
 msgid "Exit"
-msgstr "&Afsluiten"
+msgstr "Afsluiten"
 
 msgid "No ROMs found"
 msgstr "Geen ROMs gevonden"
@@ -1452,7 +1429,7 @@ msgid "SCSI card \"%s\""
 msgstr "SCSI-kaart \"%s\""
 
 msgid "Floppy controller \"%s\""
-msgstr "Floppycontroller \"%s\""
+msgstr "Diskettecontroller \"%s\""
 
 msgid "Disk controller \"%s\""
 msgstr "Schijfcontroller \"%s\""
@@ -1527,6 +1504,51 @@ msgstr "Kan de schijfkopie niet aanmaken"
 
 msgid "%1 Device Configuration"
 msgstr "%1 Apparaatconfiguratie"
+
+msgid "Advanced"
+msgstr "Geavanceerd"
+
+msgid "Compatibility"
+msgstr "Compatibiliteit"
+
+msgid "Floppy port switching (SW3-1)"
+msgstr "Diskettepoortomschakeling (SW3-1)"
+
+msgid "Automatic port exchange"
+msgstr "Automatische poortwisseling"
+
+msgid "Fixed port range"
+msgstr "Vast poortbereik"
+
+msgid "Floppy density preference (SW3-2)"
+msgstr "Voorkeursinstelling voor diskettestationdichtheid (SW3-2)"
+
+msgid "From configured drives"
+msgstr "Van geconfigureerde stations"
+
+msgid "1 MB (2HD)"
+msgstr "1 MB (2HD)"
+
+msgid "640 KB (2DD)"
+msgstr "640 KB (2DD)"
+
+msgid "Raise IRQ 2 on every vertical retrace"
+msgstr "IRQ 2 genereren bij elke verticale beeldverversing"
+
+msgid "Skip BIOS timer checks (CPU upgrades)"
+msgstr "BIOS-timercontroles overslaan (CPU-upgrades)"
+
+msgid "Override CPU type in BDA (0480h)"
+msgstr ""
+
+msgid "Graphics GDC clock (SW2-8)"
+msgstr "Grafische GDC-klok (SW2-8)"
+
+msgid "2.5 MHz"
+msgstr "2,5 MHz"
+
+msgid "5 MHz"
+msgstr "5 MHz"
 
 msgid "Monitor in sleep mode"
 msgstr "Monitor in slaapstand"
@@ -2084,10 +2106,10 @@ msgid "Could not fix VHD timestamp."
 msgstr "Kan VHD tijdstempel niet herstellen."
 
 msgid "CD-ROM %1 (%2): %3"
-msgstr "CD-ROM %1 (%2): %3"
+msgstr "Cd-rom %1 (%2): %3"
 
 msgid "&CD-ROM %1 (%2): %3"
-msgstr "&CD-ROM %1 (%2): %3"
+msgstr "&Cd-rom %1 (%2): %3"
 
 msgid "160 KB"
 msgstr "160 KB"
@@ -2187,9 +2209,6 @@ msgstr "PIT-modus:"
 
 msgid "Auto"
 msgstr "Auto"
-
-msgid "Slow"
-msgstr "Langzaam"
 
 msgid "Fast"
 msgstr "Snel"
@@ -2322,10 +2341,10 @@ msgstr "Terugvallen op software rendering."
 
 msgid "<html><head/><body><p>When selecting media images (CD-ROM, floppy, etc.) the open dialog will start in the same directory as the 86Box configuration file. This setting will likely only make a difference on macOS.</p></body></html>"
 msgstr ""
-"<html><head/><body><p>Bij het selecteren van mediaschijfkopieën (CD-ROM, "
-"floppy, etc.) zal de \"open dialoog\" starten in dezelfde map als het 86Box "
-"configuratiebestand. Deze instelling is doet er waarschijnlijk alleen toe op "
-"macOS.</p></body></html>"
+"<html><head/><body><p>Bij het selecteren van mediaschijfkopieën (cd-rom, "
+"diskette, etc.) zal de \"open dialoog\" starten in dezelfde map als het "
+"86Box configuratiebestand. Deze instelling is doet er waarschijnlijk alleen "
+"toe op macOS.</p></body></html>"
 
 msgid "This machine might have been moved or copied."
 msgstr "Deze machine is misschien verplaatst of gekopieerd."
@@ -3353,11 +3372,8 @@ msgstr "&Uitwerpen %1"
 msgid "&Unmute"
 msgstr "&Dempen opheffen"
 
-msgid "Softfloat FPU"
-msgstr "Softfloat FPU"
-
-msgid "High performance impact"
-msgstr "Hoge prestatie-impact"
+msgid "Exact 80-bit FPU arithmetic (SoftFloat)"
+msgstr "Exacte 80-bits FPU-rekenkunde (SoftFloat)"
 
 msgid "[Generic] RAM Disk (max. speed)"
 msgstr "[Generiek] RAM-schijf (max. snelheid)"
@@ -3591,7 +3607,7 @@ msgid "SoundFont files"
 msgstr "SoundFont-bestanden"
 
 msgid "Local Switch"
-msgstr "Lokale-switch"
+msgstr "Lokale Switch"
 
 msgid "Remote Switch"
 msgstr "Externe-switch"
@@ -3641,7 +3657,7 @@ msgid "No Machines Found!"
 msgstr "Geen machines gevonden!"
 
 msgid "Check for updates on startup"
-msgstr "Controleer op updates bij starten"
+msgstr "Bij het opstarten controleren op updates"
 
 msgid "Unable to determine release information"
 msgstr "Kan release-informatie niet bepalen"
@@ -3766,9 +3782,6 @@ msgstr "Donker"
 msgid "Style:"
 msgstr "Stijl:"
 
-msgid "Windows 11"
-msgstr "Windows 11"
-
 msgid "Windows Native"
 msgstr "Windows Systeemeigen"
 
@@ -3789,20 +3802,6 @@ msgstr "Recompilatie &toestaan"
 
 msgid "&Fast forward"
 msgstr "&Snel vooruitspoelen"
-
-msgid "Fast forward at startup"
-msgstr "Snel vooruitspoelen vanaf opstarten"
-
-msgid "Start new machines in fast forward"
-msgstr "Start nieuwe machines met versneld vooruitspoelen"
-
-msgid "Only affects machines created from now on. Each machine can be changed in its settings, under Machine > Performance."
-msgstr ""
-"Heeft alleen effect op vanaf nu gecreëerde machines. De instellingen van "
-"elke machine kunnen gewijzigd worden onder Machine > Prestaties."
-
-msgid "Fast forward at &startup"
-msgstr "Snel vooruitspoelen vanaf op&starten"
 
 msgid "Fast forward"
 msgstr "Snel vooruitspoelen"
@@ -4117,10 +4116,10 @@ msgid "Unlimited capacity"
 msgstr "Ongelimiteerde capaciteit"
 
 msgid "CD speed:"
-msgstr "CD-snelheid:"
+msgstr "Cdsnelheid:"
 
 msgid "DVD speed:"
-msgstr "DVD-snelheid:"
+msgstr "Dvdsnelheid:"
 
 msgid "HD/BD speed:"
 msgstr "HD/BD-snelheid:"
@@ -4775,7 +4774,7 @@ msgid "USB Mass Storage"
 msgstr "USB-massaopslag"
 
 msgid "Mount folder as a temporary floppy"
-msgstr "Map als tijdelijke floppy koppelen"
+msgstr "Map als tijdelijke diskette koppelen"
 
 msgid "The selected drive does not support folder mounting."
 msgstr "Het geselecteerde station ondersteunt het koppelen van mappen niet."
@@ -4884,3 +4883,59 @@ msgstr "kaart"
 
 msgid "now in port %1"
 msgstr "nu in poort %1"
+
+msgid "Accurate"
+msgstr "Precies"
+
+msgid "Accuracy"
+msgstr "Nauwkeurigheid"
+
+msgid "These settings are only needed by software that depends on very specific hardware behavior. They can greatly reduce performance."
+msgstr ""
+"Deze instellingen zijn alleen nodig voor software die afhankelijk is van "
+"zeer specifiek hardwaregedrag. Ze kunnen de prestaties aanzienlijk "
+"verminderen."
+
+msgid "Track FPU instruction and data pointers"
+msgstr "Volg FPU-instructies en datapointers"
+
+msgid "How the emulated programmable interval timer (PIT) works.\nSome software reads its counters for precise timing.\n\nAuto: Chooses the recommended mode for the selected machine.\nAccurate: Advances the counters on every tick like the real chip, but is slower.\nFast: Only updates the counters on demand, which may break timing-sensitive software."
+msgstr ""
+"Werking van de geëmuleerde programmeerbare intervaltimer (PIT).\n"
+"Sommige software leest de tellers uit voor nauwkeurige tijdmetingen.\n"
+"\n"
+"Automatisch: kiest de aanbevolen modus voor de geselecteerde machine.\n"
+"Nauwkeurig: werkt de tellers bij op elke kloktik, net als de echte chip, "
+"maar is trager.\n"
+"Snel: werkt de tellers alleen op verzoek bij. Dit kan problemen veroorzaken "
+"bij software die gevoelig is voor timing."
+
+msgid "Translates guest code into host code in blocks instead of interpreting it one instruction at a time. Much faster, and required by the fastest processors."
+msgstr ""
+"Vertaalt code van het gastbesturingssysteem in blokken naar code voor het "
+"hostsysteem, in plaats van instructie voor instructie te interpreteren. Dit "
+"is veel sneller en noodzakelijk voor de snelste processors."
+
+msgid "Runs these processors on the faster interpreter used for the 486 instead of their own, more accurate one. Has no effect while the dynamic recompiler is on."
+msgstr ""
+"Voert deze processors uit met de snellere interpreter die voor de 486 wordt "
+"gebruikt, in plaats van met hun eigen, nauwkeurigere interpreter. Heeft geen "
+"effect zolang de dynamische hercompiler is ingeschakeld."
+
+msgid "Emulates the FPU's 80-bit arithmetic, rounding and exceptions exactly, instead of the faster but less precise 64-bit approximation."
+msgstr ""
+"Emuleert de 80-bits rekenkunde, afronding en uitzonderingen van de FPU "
+"exact, in plaats van de snellere maar minder nauwkeurige 64-bits benadering "
+"te gebruiken."
+
+msgid "Keeps the FPU's last instruction and operand pointers, as saved by FNSTENV and FNSAVE, up to date in recompiled code. Some FPU exception handlers and diagnostics need them."
+msgstr ""
+"Houdt de pointers naar de laatste FPU-instructie en -operand actueel in "
+"opnieuw gecompileerde code, zoals opgeslagen door FNSTENV en FNSAVE. Sommige "
+"FPU-uitzonderingshandlers en diagnostische programma's hebben deze nodig."
+
+msgid "Makes breakpoints set in the debug registers (DR0 to DR7) trigger on 486 and later processors. Only needed by debuggers and software that relies on them."
+msgstr ""
+"Zorgt ervoor dat onderbrekingspunten die zijn ingesteld in de debugregisters "
+"(DR0 tot DR7) worden geactiveerd op 486- en nieuwere processors. Dit is "
+"alleen nodig voor debuggers en software die hiervan afhankelijk zijn."

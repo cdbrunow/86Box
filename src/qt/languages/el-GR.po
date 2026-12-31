@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-23 18:32+0000\n"
+"PO-Revision-Date: 2026-12-02 17:56+0000\n"
 "Last-Translator: DimMan88 <dimman88@hotmail.com>\n"
 "Language-Team: Greek <https://weblate.86box.net/projects/86box/86box/el/>\n"
 "Language: el-GR\n"
@@ -203,6 +203,9 @@ msgstr "Υπερσάρωση"
 
 msgid "Change contrast for monochrome display"
 msgstr "Αλλαγή αντίθεσης για μονόχρωμη οθόνη"
+
+msgid "Disable pixel and line doubling"
+msgstr "Απενεργοποίηση διπλασιασμού pixel και γραμμών"
 
 msgid "&Media"
 msgstr "&Μέσα"
@@ -453,22 +456,13 @@ msgstr "%1 MHz"
 msgid "FPU:"
 msgstr "FPU:"
 
-msgid "Memory-mapped floating-point coprocessor at C0000000h. Compatible programs can use it alongside or in place of a 387."
-msgstr ""
-"Συνεπεξεργαστής κινητής υποδιαστολής χαρτογραφημένος στη μνήμη στη διεύθυνση "
-"C0000000h. Τα συμβατά προγράμματα μπορούν να τον χρησιμοποιήσουν παράλληλα ή "
-"αντί για έναν 387."
+msgid "Weitek WTL 3167/4167 coprocessor"
+msgstr "Συνεπεξεργαστής Weitek WTL 3167/4167"
 
-msgid "Weitek WTL 3167 coprocessor"
-msgstr "Συνεπεξεργαστής Weitek WTL 3167"
-
-msgid "Memory-mapped floating-point coprocessor at C0000000h for compatible 486 software."
+msgid "Memory-mapped floating-point coprocessor at C0000000h for compatible 386/486 software."
 msgstr ""
 "Συνεπεξεργαστής κινητής υποδιαστολής χαρτογραφημένος στη μνήμη, στη "
-"διεύθυνση C0000000h, για λογισμικό συμβατό με 486."
-
-msgid "Weitek WTL 4167 coprocessor"
-msgstr "Συνεπεξεργαστής Weitek WTL 4167"
+"διεύθυνση C0000000h, για λογισμικό συμβατό με 386/486."
 
 msgid "Internal"
 msgstr "Ενσωματωμένο"
@@ -533,23 +527,8 @@ msgstr "Ο δυναμικός επαναμεταγλωττιστής είναι 
 msgid "Dynamic recompiler is inactive"
 msgstr "Ο δυναμικός επαναμεταγλωττιστής είναι ανενεργός"
 
-msgid "Accurate FPU environment on the dynamic recompiler"
-msgstr "Ακριβές περιβάλλον FPU σε δυναμικό αναμεταγλωττιστή"
-
-msgid "Block linking on the dynamic recompiler"
-msgstr "Σύνδεση μπλοκ σε δυναμικό αναμεταγλωττιστή"
-
 msgid "Debug registers on 486 and later processors"
 msgstr "Εντοπισμός σφαλμάτων καταχωρίσεων σε επεξεργαστές 486 και νεότερους"
-
-msgid "CPU frame size"
-msgstr "Μέγεθος πλαισίου CPU"
-
-msgid "Larger frames (less smooth)"
-msgstr "Μεγαλύτερα πλαίσια (λιγότερο ομαλό)"
-
-msgid "Smaller frames (smoother)"
-msgstr "Μικρότερα πλαίσια (πιο ομαλό)"
 
 msgid "Video:"
 msgstr "Κάρτα γραφικών:"
@@ -1118,9 +1097,6 @@ msgstr "Άλλες αφαιρούμενες συσκευές"
 msgid "Other peripherals"
 msgstr "Άλλα περιφερειακά"
 
-msgid "empty"
-msgstr "κενό"
-
 msgid "CompactFlash: %1 (write-protected)"
 msgstr "CompactFlash: %1 (προστασία εγγραφής)"
 
@@ -1526,6 +1502,51 @@ msgstr "Αδυναμία δημιουργίας εικόνας"
 msgid "%1 Device Configuration"
 msgstr "%1 Προσαρμογή Συσκευής"
 
+msgid "Advanced"
+msgstr "Για προχωρημένους"
+
+msgid "Compatibility"
+msgstr "Συμβατότητα"
+
+msgid "Floppy port switching (SW3-1)"
+msgstr "Εναλλαγή θύρας μονάδας δισκέτας (SW3-1)"
+
+msgid "Automatic port exchange"
+msgstr "Αυτόματη εναλλαγή θυρών"
+
+msgid "Fixed port range"
+msgstr "Σταθερό εύρος θυρών"
+
+msgid "Floppy density preference (SW3-2)"
+msgstr "Προτίμηση πυκνότητας δισκέτας (SW3-2)"
+
+msgid "From configured drives"
+msgstr "Από τις διαμορφωμένες μονάδες δίσκου"
+
+msgid "1 MB (2HD)"
+msgstr "1 MB (2HD)"
+
+msgid "640 KB (2DD)"
+msgstr "640 KB (2DD)"
+
+msgid "Raise IRQ 2 on every vertical retrace"
+msgstr "Ενεργοποίηση IRQ 2 σε κάθε κατακόρυφη επαναφορά οθόνης"
+
+msgid "Skip BIOS timer checks (CPU upgrades)"
+msgstr "Παράλειψη ελέγχων χρονομέτρου BIOS (για αναβαθμίσεις επεξεργαστή)"
+
+msgid "Override CPU type in BDA (0480h)"
+msgstr "Παράκαμψη τύπου επεξεργαστή στην περιοχή δεδομένων BDA (0480h)"
+
+msgid "Graphics GDC clock (SW2-8)"
+msgstr "Συχνότητα ρολογιού ελεγκτή οθόνης γραφικών GDC (SW2-8)"
+
+msgid "2.5 MHz"
+msgstr "2.5 MHz"
+
+msgid "5 MHz"
+msgstr "5 MHz"
+
 msgid "Monitor in sleep mode"
 msgstr "Οθόνη σε λειτουργία αναμονής"
 
@@ -1914,10 +1935,10 @@ msgid "Power &off"
 msgstr "&Απενεργοποίηση"
 
 msgid "Suspen&d"
-msgstr ""
+msgstr "&Αναστολή"
 
 msgid "Suspend"
-msgstr ""
+msgstr "Αναστολή"
 
 msgid "Powering off the emulated machine may cause data loss. Are you sure you want to continue?"
 msgstr ""
@@ -2187,9 +2208,6 @@ msgstr "Λειτουργία PIT:"
 
 msgid "Auto"
 msgstr "Αυτόματο"
-
-msgid "Slow"
-msgstr "Αργό"
 
 msgid "Fast"
 msgstr "Γρήγορο"
@@ -3371,11 +3389,8 @@ msgstr "&Εξαγωγή %1"
 msgid "&Unmute"
 msgstr "&Κατάργηση σίγασης"
 
-msgid "Softfloat FPU"
-msgstr "FPU Softfloat"
-
-msgid "High performance impact"
-msgstr "Μεγάλη επίπτωση στην απόδοση"
+msgid "Exact 80-bit FPU arithmetic (SoftFloat)"
+msgstr "Ακριβής αριθμητική FPU 80-bit (SoftFloat)"
 
 msgid "[Generic] RAM Disk (max. speed)"
 msgstr "[Γενικό] RAM Disk (τέρμα ταχύτητα)"
@@ -3803,9 +3818,6 @@ msgstr "Σκοτεινό"
 msgid "Style:"
 msgstr "Στυλ:"
 
-msgid "Windows 11"
-msgstr "Windows 11"
-
 msgid "Windows Native"
 msgstr "Εγγενές Windows"
 
@@ -3826,21 +3838,6 @@ msgstr "&Να επιτρέπεται ανασύνταξη"
 
 msgid "&Fast forward"
 msgstr "&Γρήγορα μπροστά"
-
-msgid "Fast forward at startup"
-msgstr "Γρήγορη προώθηση κατά την εκκίνηση"
-
-msgid "Start new machines in fast forward"
-msgstr "Ξεκινήστε νέα μηχανήματα σε γρήγορη προώθηση"
-
-msgid "Only affects machines created from now on. Each machine can be changed in its settings, under Machine > Performance."
-msgstr ""
-"Επηρεάζει μόνο τα μηχανήματα που δημιουργούνται από εδώ και στο εξής. Οι "
-"ρυθμίσεις κάθε μηχανήματος μπορούν να τροποποιηθούν, στην ενότητα Μηχανή > "
-"Απόδοση."
-
-msgid "Fast forward at &startup"
-msgstr "Γρήγορη προώθηση κατά την &εκκίνηση"
 
 msgid "Fast forward"
 msgstr "Γρήγορα μπροστά"
@@ -4934,3 +4931,65 @@ msgstr "πλακέτα"
 
 msgid "now in port %1"
 msgstr "τώρα στη θύρα %1"
+
+msgid "Accurate"
+msgstr "Ακριβής"
+
+msgid "Accuracy"
+msgstr "Ακρίβεια"
+
+msgid "These settings are only needed by software that depends on very specific hardware behavior. They can greatly reduce performance."
+msgstr ""
+"Αυτές οι ρυθμίσεις απαιτούνται μόνο από λογισμικό που εξαρτάται από πολύ "
+"συγκεκριμένη συμπεριφορά του υλικού. Μπορούν να μειώσουν σημαντικά την "
+"απόδοση."
+
+msgid "Track FPU instruction and data pointers"
+msgstr "Παρακολούθηση δεικτών εντολών και δεδομένων της FPU"
+
+msgid "How the emulated programmable interval timer (PIT) works.\nSome software reads its counters for precise timing.\n\nAuto: Chooses the recommended mode for the selected machine.\nAccurate: Advances the counters on every tick like the real chip, but is slower.\nFast: Only updates the counters on demand, which may break timing-sensitive software."
+msgstr ""
+"Πώς λειτουργεί ο εξομοιούμενος προγραμματιζόμενος χρονομετρητής διαστημάτων "
+"(PIT).\n"
+"Ορισμένα προγράμματα διαβάζουν τους μετρητές του για λόγους ακριβούς "
+"χρονισμού.\n"
+"\n"
+"Αυτόματo: Επιλέγει τη συνιστώμενη λειτουργία για το επιλεγμένο μηχάνημα.\n"
+"Ακριβής: Προχωρά τους μετρητές σε κάθε παλμό, όπως ακριβώς το πραγματικό "
+"τσιπ, αλλά είναι πιο αργό.\n"
+"Γρήγορο: Ενημερώνει τους μετρητές μόνο κατόπιν αιτήματος, γεγονός που "
+"ενδέχεται να προκαλέσει δυσλειτουργίες σε λογισμικό που εξαρτάται από τον "
+"ακριβή χρονισμό."
+
+msgid "Translates guest code into host code in blocks instead of interpreting it one instruction at a time. Much faster, and required by the fastest processors."
+msgstr ""
+"Μεταφράζει τον κώδικα-επισκέπτη σε κώδικα-ξενιστή ανά τμήματα, αντί να τον "
+"ερμηνεύει μία εντολή τη φορά. Είναι πολύ ταχύτερη μέθοδος και απαιτείται από "
+"τους ταχύτερους επεξεργαστές."
+
+msgid "Runs these processors on the faster interpreter used for the 486 instead of their own, more accurate one. Has no effect while the dynamic recompiler is on."
+msgstr ""
+"Εκτελεί αυτούς τους επεξεργαστές χρησιμοποιώντας τον ταχύτερο διερμηνέα που "
+"προορίζεται για τον 486 αντί για τον δικό τους, ακριβέστερο διερμηνέα. Δεν "
+"έχει καμία επίδραση όταν είναι ο δυναμικός επαναμεταγλωττιστής είναι ενεργός."
+
+msgid "Emulates the FPU's 80-bit arithmetic, rounding and exceptions exactly, instead of the faster but less precise 64-bit approximation."
+msgstr ""
+"Εξομοιώνει επακριβώς την αριθμητική 80-bit, τη στρογγυλοποίηση και τις "
+"εξαιρέσεις της FPU, αντί για την ταχύτερη αλλά λιγότερο ακριβή προσέγγιση "
+"64-bit."
+
+msgid "Keeps the FPU's last instruction and operand pointers, as saved by FNSTENV and FNSAVE, up to date in recompiled code. Some FPU exception handlers and diagnostics need them."
+msgstr ""
+"Διατηρεί ενημερωμένους στον επαναμεταγλωττισμένο κώδικα τους δείκτες της "
+"τελευταίας εντολής και του τελευταίου τελεστέου της FPU, όπως αυτοί "
+"αποθηκεύονται από τις εντολές FNSTENV και FNSAVE. Ορισμένες ρουτίνες "
+"χειρισμού εξαιρέσεων της FPU καθώς και διαγνωστικά εργαλεία, τους "
+"χρειάζονται."
+
+msgid "Makes breakpoints set in the debug registers (DR0 to DR7) trigger on 486 and later processors. Only needed by debuggers and software that relies on them."
+msgstr ""
+"Καθιστά τα σημεία διακοπής (breakpoints) που έχουν οριστεί στους καταχωρητές "
+"αποσφαλμάτωσης (DR0 έως DR7) ενεργά σε επεξεργαστές 486 και μεταγενέστερους. "
+"Απαιτείται μόνο από εργαλεία αποσφαλμάτωσης (debuggers) και λογισμικό που "
+"βασίζεται σε αυτά."

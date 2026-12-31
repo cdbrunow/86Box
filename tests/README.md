@@ -65,6 +65,173 @@ wraparound, overflow counters, failed-swap ownership, burst retention,
 partial deferred merges, FIFO ordering, backend wakeups and unchanged
 16-frame batches and link pacing. They do not measure guest SMB throughput.
 
+# Network activity latch
+
+Build `net_latch_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^net_latch$' --output-on-failure`.
+The test runs the network timer's tick on a fake card and checks that
+automation's latch is set by every tick that received or sent a frame,
+also while the status bar's light is already lit, and that the light itself
+blinks as before.
+
+`network/net_latch_smoke.py` checks the same through `panel` in two headless
+machines on one `vde_switch`, whose boot sector sends and receives through an
+NE2000's registers. It needs `nasm`, `vde_switch`, the ROM set and a build
+with automation and VDE:
+`python3 tests/network/net_latch_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# Text screen in graphics modes set without the BIOS
+
+`video/text_graphics_smoke.py` checks that automation's `text` and `wait
+text` take a screen for graphics when a guest has set an SVGA card's
+registers itself, with the BIOS mode byte still at a text mode, and for text
+otherwise, on several video cards. It needs `nasm`, the ROM set and a build
+with automation:
+`python3 tests/video/text_graphics_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# Cut serial wires
+
+`device/serial_cut_smoke.py` checks automation's `serial cut` in a headless
+machine whose boot sector sends and receives on a loopback plug and on the
+automation backend: each of the eight wires cut alone and joined again, a
+mask over a hard reset, and the errors. A second machine checks it on the
+modem: no answer with TD cut, and a call lost when DTR is. It needs `nasm`,
+the ROM set and a build with automation:
+`python3 tests/device/serial_cut_smoke.py --86box build/src/86Box --rompath <roms>`.
+`serial_backend_tests` (`SerialBackend.CutsWires`) checks the same on the
+backend's four functions alone.
+
+# POST card codes
+
+`device/postcard_smoke.py` checks `post` in automation's `panel` in a headless
+machine: nothing written, one code, the last two, one written again, after
+Ctrl+Alt+Del and after a hard reset, and no `post` without the card. It needs
+`nasm`, the ROM set and a build with automation:
+`python3 tests/device/postcard_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# The PC speaker's and the modems' streams
+
+`sound/streams_smoke.py` checks that automation gives the PC speaker, the
+modem and the sound card a stream each: with one of them sounding, `audio
+level` has it in its own stream and silence in the others, and the pitch is
+right. It checks too that a machine without a sound card has no `main`. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/sound/streams_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# A serial port's address and IRQ
+
+`device/serial_settings_smoke.py` checks the `serialN_addr` and `serialN_irq`
+keys: a boot sector looks for UARTs at the usual addresses and at 280h to
+298h, and sees which IRQ each raises. It needs `nasm`, the ROM set and a build
+with automation:
+`python3 tests/device/serial_settings_smoke.py --86box build/src/86Box --rompath <roms>`.
+See [the keys](../doc/specifications/serial-port-settings.md).
+
+# Micro Channel serial cards
+
+`device/mca_serial_test.c` (target `mca_serial_tests`, test `mca_serial`) checks
+the register of IBM's Dual Async Adapter/A and Internal Modem/A on the real
+`mca.c`: each port as each of Serial 1 to 8, the enable bit, a reset, and which
+COM ports the cards take.
+`device/mca_serial_smoke.py` checks the cards in a PS/2 Model 55 SX and a Model
+80, set up as IBM's Reference Diskette would (`machine/ps2_setup.py`): a boot
+sector finds the ports, loops a byte through them and has them interrupt at once
+on IRQ 3; the modem card answers `ATZ` and a call. It needs `nasm`, the ROM set
+and a build with automation:
+`python3 tests/device/mca_serial_smoke.py --86box build/src/86Box --rompath <roms>`.
+See [the cards](../doc/specifications/mca-serial-cards.md).
+
+# A flash BIOS chip's file
+
+`mem/flash_save_smoke.py` checks that what a guest writes to an Intel or SST
+flash chip is in `nvr/<machine>.bin` 2 s of emulated time later: an IBM PC 350
+that is killed after its first start doesn't open its set-up at the next, a
+byte programmed is in a new file put in the old one's place, and a chip that
+nobody writes has none. It needs the ROM set and a build with automation:
+`python3 tests/mem/flash_save_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# Floppy tape data rate
+
+`floppy/tape_rate_smoke.py` checks the QIC-117 floppy tape drive's clocks: at
+500 kbps and at 1 Mbps a guest times the bytes it reads from the tape and its
+step pulses, and the bytes must be the tape's. It needs `nasm`, the ROM set
+and a build with automation:
+`python3 tests/floppy/tape_rate_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# SCSI and ATAPI tape data rate
+
+`scsi/tape_pace_smoke.py` checks that a tape drive moves data at its type's own
+rate: a guest writes 32 KB records to a tape, reads them back, compares them
+and times both, with the Archive Python on an AHA-1542CF, a BusLogic BT-445S
+and an IDE channel, the Viper 150, and 86Box's own drive, which has no rate. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/scsi/tape_pace_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# SCSI hard disks in and out
+
+`scsi/hdd_attach_smoke.py` checks automation's `hdd attach` and `hdd detach`: a
+guest works an AHA-1542CF, an AHA-1640 and IBM's PS/2 SCSI card by their
+registers while disks come and go, one of them 200 times while it is read, and
+sees a unit attention, the disk's data and an ID that nothing answers; `busy`,
+the errors, a hard reset, the drive's sound and `86box.cfg` are checked too. It
+needs `nasm`, the ROM set and a build with automation:
+`python3 tests/scsi/hdd_attach_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# PC Cards from automation
+
+`pcmcia/pccard_smoke.py` checks automation's `pccard` and a socket's `vde`: a
+guest sees cards come, go and change places while it runs, a 3C589D passes a
+frame each way over a `vde_switch` to a second machine, a tape drive answers on
+an APA-1460 before and after it was out, and `panel`, `net connect` and
+`reset hard` agree; without libvdeplug, a card on `vde` has no link. It needs
+`nasm`, `vde_switch`, the ROM set and a build with automation and VDE:
+`python3 tests/pcmcia/pccard_smoke.py --86box build/src/86Box --rompath <roms>`.
+
+# Modem listen address and dial-out allow list
+
+Build `modem_dial_allow_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^ModemDialAllow\.' --output-on-failure`.
+The tests check the strict dotted-quad parser behind `listen_addr` and
+`dial_allow`, targets with and without a port, and that the list refuses
+every target not on it, host names and other spellings of an address
+included, keeps at most 32 entries, and still refuses everything when no
+entry parses. See
+[the modem's listen and dial keys](../doc/specifications/modem-listen-and-dial.md).
+
+Build `modem_dial_number_tests` the same way and run
+`ctest --test-dir build -R '^ModemDialNumber\.' --output-on-failure`.
+They check which dial strings count as telephone numbers and that the
+phonebook lookup drops `-`, `(`, `)`, spaces and the `T`, `P`, `W`
+modifiers, while host names and addresses are left alone.
+
+`device/modem/char_modem_dial_smoke.py` checks the same keys, and dialling
+`555-0142` and `(555) 0142` through the phonebook, through the
+real modem in a headless build: it boots `vli486sv2g` from a floppy whose
+boot sector is a serial terminal, types `AT` commands through the
+automation socket and reads the results from the screen. It needs `nasm`
+and the ROM set:
+`python3 tests/device/modem/char_modem_dial_smoke.py --86box build/src/86Box --rompath <roms>`.
+Its cases `p` to `r` check the `+++` escape through the real modem in an
+answered and a dialled call, and after a lone `+`; `char_modem_tests` and
+`net_modem_tests` check the escape's guard time on its own.
+
+# Modem speaker recordings
+
+Build `modem_sound_recordings_tests` with `BUILD_TESTING=ON`, then run
+`ctest --test-dir build -R '^ModemSoundRecordings\.' --output-on-failure`.
+The tests write made-up WAVs into a temporary asset folder, read them
+with the real `sound_load_wav`, and check which recording plays for the
+dial tone, digits, ringback, busy tone, ring and handshake, sample by
+sample under `ATM` and `ATL`; that the handshake's length, and so
+`CONNECT`, follows its recording; and that a missing file or a region
+other than North America keeps the sound made in code.
+`modem_sound_tests_*` (`ModemSound.*`) cover the sounds made in code.
+With `--assetpath <folder>` holding `sounds/modem/`,
+`device/modem/char_modem_dial_smoke.py` adds case `s`: an answered
+V.32bis call whose `CONNECT` and recorded `modem` audio follow
+`handshake/v32bis.wav`. See
+[the modem speaker's recordings](../doc/specifications/modem-recordings.md).
+
 # Realtek RTL8139C+ receive flow control
 
 Build `rtl8139_rx_tests` with `BUILD_TESTING=ON`, then run

@@ -67,10 +67,19 @@ typedef int sock_t;
 #include <86box/fdd.h>
 #include <86box/fat_image.h>
 #include <86box/cdrom.h>
+#include <86box/scsi.h>
 #include <86box/scsi_device.h>
 #include <86box/rdisk.h>
 #include <86box/mo.h>
 #include <86box/hdd.h>
+#include <86box/hdd_audio.h>
+#include <86box/cassette.h>
+#include <86box/cartridge.h>
+#include <86box/scsi_disk.h>
+#include <86box/scsi_tape.h>
+#include <86box/md.h>
+#include <86box/network.h>
+#include <86box/indicator.h>
 #include <86box/machine.h>
 #include <86box/sound.h>
 #include <86box/keyboard.h>
@@ -80,10 +89,13 @@ typedef int sock_t;
 #include <86box/mouse.h>
 #include <86box/path.h>
 #include <86box/pci.h>
+#include <86box/pcmcia.h>
 #include <86box/plat.h>
+#include <86box/postcard.h>
 #include <86box/thread.h>
 #include <86box/ui.h>
 #include <86box/video.h>
+#include <86box/vid_svga.h>
 #include <86box/version.h>
 #include <86box/nvr.h>
 #include <86box/char.h>
@@ -93,6 +105,9 @@ typedef int sock_t;
 #include <zstd.h>
 #ifdef USE_GDBSTUB
 #    include <86box/gdbstub.h>
+#endif
+#ifdef USE_VNC
+#    include <86box/vnc.h>
 #endif
 
 #define AUTOMATION_PROTOCOL 1
@@ -125,6 +140,9 @@ automation_log(const char *fmt, ...)
 #    define automation_log(fmt, ...)
 #endif
 
+/* How long, in emulated time, hdd detach waits for a command to end. */
+#define HDD_DETACH_MS 500
+
 enum {
     CMD_NONE = 0,
     CMD_STEP,
@@ -133,7 +151,8 @@ enum {
     CMD_WAIT_SERIAL,
     CMD_KEYS,
     CMD_WAIT_SOUND,
-    CMD_WAIT_SILENCE
+    CMD_WAIT_SILENCE,
+    CMD_HDD_DETACH
 };
 
 typedef struct {
@@ -183,6 +202,7 @@ static char     wait_text[REQ_MAX];
 static uint32_t wait_addr;
 static uint8_t  wait_bytes[256];
 static int      wait_len;
+static int      hdd_leaving; /* the disk that CMD_HDD_DETACH waits for */
 static uint64_t emu_ms; /* emulated ms executed since startup */
 static char     timed_extra[256]; /* more fields for the reply that ends a timed command */
 
@@ -475,6 +495,10 @@ text_info(text_info_t *ti)
 
     ti->mode = peek_phys(0x449) & 0x7f;
     if ((ti->mode > 3) && (ti->mode != 7))
+        return 0;
+    /* The mode byte is the BIOS's: a display driver that sets the card itself,
+       as Windows' do, leaves it at the last BIOS mode. */
+    if (svga_in_graphics_mode())
         return 0;
     ti->cols = peek_phys(0x44a) | (peek_phys(0x44b) << 8);
     ti->rows = peek_phys(0x484) + 1;
@@ -774,6 +798,12 @@ cmd_serial_lines(char **argv)
 
 /* ---- Machine information ---- */
 
+static const char *
+tape_bus_name(int bus)
+{
+    return (bus == TAPE_BUS_FDC) ? "fdc" : hdd_bus_to_string(bus, 0);
+}
+
 static void
 cmd_info(void)
 {
@@ -825,6 +855,27 @@ cmd_info(void)
         sb_printf(&resp, "}");
         first = 0;
     }
+    sb_printf(&resp, "],\"tape\":[");
+    first = 1;
+    for (int i = 0; i < TAPE_NUM; i++) {
+        const tape_drive_t *t = &tape_drives[i];
+        char                model[64];
+
+        if (t->bus_type == TAPE_BUS_DISABLED)
+            continue;
+        snprintf(model, sizeof(model), "%s %s", tape_drive_types[t->type].vendor, tape_drive_types[t->type].model);
+        sb_printf(&resp, "%s{\"drive\":%d,\"model\":", first ? "" : ",", i);
+        sb_json_string(&resp, model);
+        sb_printf(&resp, ",\"bus\":\"%s\",\"medium\":", tape_bus_name(t->bus_type));
+        sb_json_string(&resp, tape_types[t->medium_type].name);
+        sb_printf(&resp, ",\"file\":");
+        if (t->image_path[0]) /* the path keeps a wp:// prefix; wp says it */
+            sb_json_string(&resp, t->image_path + (strncmp(t->image_path, "wp://", 5) ? 0 : 5));
+        else
+            sb_printf(&resp, "null");
+        sb_printf(&resp, ",\"wp\":%s}", (t->image_path[0] && t->read_only) ? "true" : "false");
+        first = 0;
+    }
     sb_printf(&resp, "],\"serial\":[");
     first = 1;
     for (int i = 0; i < SERIAL_MAX; i++) {
@@ -846,15 +897,415 @@ cmd_info(void)
         sb_printf(&resp, "}");
         first = 0;
     }
+    sb_printf(&resp, "],\"network\":[");
+    first = 1;
+    for (int i = 0; i < NET_CONF_MAX; i++) {
+        if (net_cards_conf[i].device_num == 0)
+            continue;
+        sb_printf(&resp, "%s{\"card\":%d,\"device\":", first ? "" : ",", i);
+        sb_json_string(&resp, network_card_get_internal_name(net_cards_conf[i].device_num));
+        sb_printf(&resp, ",\"connected\":%s}", network_is_connected(i) ? "true" : "false");
+        first = 0;
+    }
     sb_printf(&resp, "]");
 #ifdef USE_GDBSTUB
     sb_printf(&resp, ",\"gdbstub_port\":%d", gdbstub_port);
+#endif
+#ifdef USE_VNC
+    if (vnc_get_port() > 0)
+        sb_printf(&resp, ",\"vnc_port\":%d", vnc_get_port());
 #endif
     sb_printf(&resp, ",\"hard_resets\":%u,\"soft_resets\":%u,\"last_reset_ms\":%llu,\"speed_percent\":%d,"
                      "\"ms\":%llu,\"frames\":%llu,\"held\":%s,\"paused\":%s,\"w\":%d,\"h\":%d}",
               hard_resets, soft_resets, (unsigned long long) last_reset_ms, runctl_speed(),
               (unsigned long long) emu_ms, (unsigned long long) frame_count, is_held() ? "true" : "false",
               dopause ? "true" : "false", frame_w, frame_h);
+}
+
+/* ---- Front panel ---- */
+
+static void
+sb_indicator(strbuf_t *sb, int *first, indicator_kind_t kind, const char *name, int index, const char *bus)
+{
+    const uint32_t st  = indicator_get(kind, index);
+    uint32_t       acc = indicator_take_automation(kind, index, IND_ACCESS);
+
+    /* An unplugged cable carries nothing, even a blink latched before. */
+    if ((kind == IND_NETWORK) && (st & IND_EMPTY))
+        acc = 0;
+
+    sb_printf(sb, "%s{\"kind\":\"%s\",\"index\":%d", *first ? "" : ",", name, index);
+    if (bus)
+        sb_printf(sb, ",\"bus\":\"%s\"", bus);
+    sb_printf(sb, ",\"empty\":%s,\"wp\":%s,\"read\":%s,\"write\":%s}", (st & IND_EMPTY) ? "true" : "false",
+              (st & IND_WRITE_PROTECT) ? "true" : "false", (acc & IND_READ) ? "true" : "false",
+              (acc & IND_WRITE) ? "true" : "false");
+    *first = 0;
+}
+
+/* panel: everything a front panel shows, in one cheap poll. Only reads
+   state and takes automation's own access latches (the UI keeps its own),
+   so it can be polled at frame rate, held or paused. */
+static void
+cmd_panel(void)
+{
+    uint8_t cl = 0, nl = 0, sl = 0;
+    int     post[2];
+    int     first = 1;
+
+    keyboard_get_states(&cl, &nl, &sl, NULL);
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"ms\":%llu,\"held\":%s,\"paused\":%s,\"speed_percent\":%d,"
+                     "\"kbd\":{\"num\":%s,\"caps\":%s,\"scroll\":%s},\"ind\":[",
+              (unsigned long long) emu_ms, is_held() ? "true" : "false", dopause ? "true" : "false", runctl_speed(),
+              nl ? "true" : "false", cl ? "true" : "false", sl ? "true" : "false");
+
+    if (cassette_enable)
+        sb_indicator(&resp, &first, IND_CASSETTE, "cassette", 0, NULL);
+    if (machine_has_cartridge(machine)) {
+        for (int i = 0; i < CART_NUM; i++)
+            sb_indicator(&resp, &first, IND_CARTRIDGE, "cartridge", i, NULL);
+    }
+    for (int i = 0; i < FDD_NUM; i++) {
+        if (fdd_get_type(&drives[i]) != 0)
+            sb_indicator(&resp, &first, IND_FLOPPY, "floppy", i, NULL);
+    }
+    for (int i = 0; i < CDROM_NUM; i++) {
+        if (cdrom[i].bus_type != CDROM_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_CDROM, "cdrom", i, NULL);
+    }
+    for (int i = 0; i < RDISK_NUM; i++) {
+        if (rdisk_drives[i].bus_type != RDISK_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_RDISK, "rdisk", i, NULL);
+    }
+    for (int i = 0; i < MO_NUM; i++) {
+        if (mo_drives[i].bus_type != MO_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_MO, "mo", i, NULL);
+    }
+    for (int i = 0; i < TAPE_NUM; i++) {
+        if (tape_drives[i].bus_type != TAPE_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_TAPE, "tape", i, NULL);
+    }
+    for (int i = 0; i < MD_NUM; i++) {
+        if (md_drives[i].bus_type != MD_BUS_DISABLED)
+            sb_indicator(&resp, &first, IND_MD, "md", i, NULL);
+    }
+    /* Hard disks have one indicator per bus that has disks. */
+    for (int bus = HDD_BUS_DISABLED + 1; bus < HDD_BUS_MAX; bus++) {
+        for (int i = 0; i < HDD_NUM; i++) {
+            if (hdd[i].bus_type == bus) {
+                sb_indicator(&resp, &first, IND_HDD, "hdd", bus, hdd_bus_to_string(bus, 0));
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < NET_CONF_MAX; i++) {
+        if (net_cards_conf[i].device_num != 0)
+            sb_indicator(&resp, &first, IND_NETWORK, "network", i, NULL);
+    }
+
+    sb_printf(&resp, "],\"serial\":[");
+    first = 1;
+    for (int i = 0; i < SERIAL_MAX; i++) {
+        serial_endpoint_t *ep = com_ports[i].ep;
+        uint64_t           tx_bytes, rx_bytes;
+        uint32_t           act;
+
+        if (!com_ports[i].enabled)
+            continue;
+        act = serial_activity_take(i, &tx_bytes, &rx_bytes);
+        sb_printf(&resp, "%s{\"port\":%d,\"device\":", first ? "" : ",", i + 1);
+        sb_json_string(&resp, com_ports[i].device ? char_get_device(com_ports[i].device)->internal_name : "none");
+        sb_printf(&resp, ",\"dtr\":%s,\"rts\":%s,\"cts\":%s,\"dsr\":%s,\"dcd\":%s,\"ri\":%s,"
+                         "\"tx\":%s,\"rx\":%s,\"tx_bytes\":%llu,\"rx_bytes\":%llu}",
+                  serial_endpoint_get_line(ep, CHAR_COM_DTR) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_RTS) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_CTS) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_DSR) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_DCD) ? "true" : "false",
+                  serial_endpoint_get_line(ep, CHAR_COM_RI) ? "true" : "false",
+                  (act & SERIAL_ACT_TX) ? "true" : "false", (act & SERIAL_ACT_RX) ? "true" : "false",
+                  (unsigned long long) tx_bytes, (unsigned long long) rx_bytes);
+        first = 0;
+    }
+    sb_printf(&resp, "]");
+
+    if (postcard_get_codes(&post[0], &post[1])) {
+        sb_printf(&resp, ",\"post\":[");
+        for (int i = 0; i < 2; i++) {
+            if (post[i] < 0)
+                sb_printf(&resp, "%snull", i ? "," : "");
+            else
+                sb_printf(&resp, "%s%d", i ? "," : "", post[i]);
+        }
+        sb_printf(&resp, "]");
+    }
+
+    if (pcmcia_slots_active()) {
+        sb_printf(&resp, ",\"pccard\":[");
+        for (int s = 0; s < PCMCIA_SOCKETS; s++) {
+            const int      card = pcmcia_socket_card(s);
+            const int      net  = NET_CARD_MAX + s;
+            const uint32_t st   = indicator_get(IND_NETWORK, net);
+            uint32_t       acc  = indicator_take_automation(IND_NETWORK, net, IND_ACCESS);
+
+            if (!pcmcia_card_is_network(card) || (st & IND_EMPTY))
+                acc = 0;
+            sb_printf(&resp, "%s{\"socket\":\"%c\",\"card\":", s ? "," : "", 'a' + s);
+            sb_json_string(&resp, pcmcia_card_get_internal_name(card));
+            sb_printf(&resp, ",\"powered\":%s,\"read\":%s,\"write\":%s}", pcmcia_socket_powered(s) ? "true" : "false",
+                      (acc & IND_READ) ? "true" : "false", (acc & IND_WRITE) ? "true" : "false");
+        }
+        sb_printf(&resp, "]");
+    }
+    sb_printf(&resp, "}");
+}
+
+/* Whether <card> of `net connect` is there: a card of the Network settings, or,
+   after those, the network card a PC Card socket has or is about to have. */
+static int
+net_card_exists(long id)
+{
+    if ((id < 0) || (id >= NET_CONF_MAX))
+        return 0;
+    if (id >= NET_CARD_MAX)
+        return pcmcia_slots_active() && pcmcia_card_is_network(pcmcia_card_type[id - NET_CARD_MAX]);
+    return net_cards_conf[id].device_num != 0;
+}
+
+/* Three bytes as 86box.cfg has a card's mac, "12:34:56"; -1 if it isn't that. */
+static int
+parse_mac(const char *s)
+{
+    int mac = 0;
+
+    if (strlen(s) != 8)
+        return -1;
+    for (int i = 0; i < 8; i++) {
+        const char c = s[i];
+
+        if ((i % 3) == 2) {
+            if (c != ':')
+                return -1;
+        } else if ((c >= '0') && (c <= '9'))
+            mac = (mac << 4) | (c - '0');
+        else if (((c | 0x20) >= 'a') && ((c | 0x20) <= 'f'))
+            mac = (mac << 4) | ((c | 0x20) - 'a' + 10);
+        else
+            return -1;
+    }
+    return mac;
+}
+
+/* pccard insert <a|b> <card> [<mac>] | pccard remove <a|b>: what the PC Card
+   status bar menu does. The controller's poll carries it out (pcmcia.c); panel
+   says what is in a socket. */
+static void
+cmd_pccard(int argc, char **argv)
+{
+    const int insert = (argc >= 2) && !strcmp(argv[1], "insert");
+    int       type   = 0;
+    int       mac    = -1;
+    int       s;
+
+    if (!(insert && ((argc == 4) || (argc == 5))) && !((argc == 3) && !strcmp(argv[1], "remove"))) {
+        respond_error("usage: pccard insert <a|b> <card> [<mac>] | pccard remove <a|b>");
+        return;
+    }
+    if (!pcmcia_slots_active()) {
+        respond_error("no PC Card controller");
+        return;
+    }
+    s = argv[2][0] - 'a';
+    if ((s < 0) || (s >= PCMCIA_SOCKETS) || (argv[2][1] != '\0')) {
+        respond_error("no such socket");
+        return;
+    }
+
+    if (insert) {
+        type = pcmcia_card_get_from_internal_name(argv[3]);
+        if (type == 0) {
+            respond_error("no such PC Card");
+            return;
+        }
+        if (pcmcia_card_is_cf(type)) {
+            respond_error("that card needs an image");
+            return;
+        }
+        if (argc == 5) {
+            mac = parse_mac(argv[4]);
+            if ((mac < 0) || !pcmcia_card_is_network(type)) {
+                respond_error("usage: pccard insert <a|b> <card> [<mac>], <mac> a network card's three bytes, 12:34:56");
+                return;
+            }
+        }
+    }
+
+    pcmcia_request_card(s, type);
+    if (mac >= 0) {
+        /* The card reads it as it goes in: one that is in already goes out
+           and in again. */
+        device_context_inst(pcmcia_card_get_device(type), s + 1);
+        if (device_get_config_mac("mac", -1) != mac) {
+            device_set_config_mac("mac", mac);
+            pcmcia_request_reinsert(s);
+        }
+        device_context_restore();
+    }
+
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"socket\":\"%c\",\"card\":", 'a' + s);
+    sb_json_string(&resp, pcmcia_card_get_internal_name(type));
+    sb_printf(&resp, ",\"ms\":%llu}", (unsigned long long) emu_ms);
+}
+
+/* hdd attach and hdd detach: a SCSI hard disk in and out while the machine
+   runs. Disks are numbered from 1, as 86box.cfg does. */
+static void
+respond_hdd(int n)
+{
+    resp.len = 0;
+    sb_printf(&resp, "{\"ok\":true,\"disk\":%d,\"ms\":%llu}", n + 1, (unsigned long long) emu_ms);
+}
+
+static int
+hdd_number(const char *s)
+{
+    char      *end;
+    const long n = strtol(s, &end, 10);
+
+    return ((end == s) || (*end != '\0') || (n < 1) || (n > HDD_NUM)) ? -1 : (int) (n - 1);
+}
+
+/* <spt>,<heads>,<cylinders>[,<sound profile>] */
+static int
+hdd_geometry(const char *s, hard_disk_t *disk)
+{
+    unsigned int spt;
+    unsigned int heads;
+    unsigned int cylinders;
+    int          used = 0;
+
+    if ((sscanf(s, "%4u,%4u,%7u%n", &spt, &heads, &cylinders, &used) != 3) || !spt || (spt > 255) || !heads ||
+        (heads > 255) || !cylinders || (cylinders > 266305) || ((s[used] != '\0') && (s[used] != ',')))
+        return 0;
+
+    disk->spt    = spt;
+    disk->hpc    = heads;
+    disk->tracks = cylinders;
+    if (s[used] == ',')
+        disk->audio_profile = hdd_audio_get_profile_by_internal_name(s + used + 1);
+
+    return 1;
+}
+
+static void
+cmd_hdd_attach(char **argv, const char *path)
+{
+    const int    n    = hdd_number(argv[2]);
+    int          used = 0;
+    unsigned int bus;
+    unsigned int id;
+    hard_disk_t  disk;
+
+    if (n < 0) {
+        respond_error("no such hard disk");
+        return;
+    }
+
+    memset(&disk, 0, sizeof(disk));
+    disk.bus_type     = HDD_BUS_SCSI;
+    disk.speed_preset = hdd_preset_get_from_internal_name("1997_5400rpm"); /* 86box.cfg's without a key */
+    if ((sscanf(argv[3], "%2u:%2u%n", &bus, &id, &used) != 2) || (argv[3][used] != '\0') || (id >= SCSI_ID_MAX) ||
+        !hdd_geometry(argv[4], &disk) || (strlen(path) >= sizeof(disk.fn))) {
+        respond_error("usage: hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path>");
+        return;
+    }
+    if (hdd[n].bus_type != HDD_BUS_DISABLED) {
+        respond_error("that disk is in use");
+        return;
+    }
+    if ((bus >= SCSI_BUS_MAX) || (scsi_bus_get_controller_internal_name((uint8_t) bus) == NULL)) {
+        respond_error("no such bus");
+        return;
+    }
+    if (scsi_devices[bus][id].type != SCSI_NONE) {
+        respond_error("that id is taken");
+        return;
+    }
+
+    /* An image that isn't there would be made, one that is in use already or a
+       broken VHD would end the emulator. */
+    hdd_image_info_t info;
+    int              good = (hdd_image_probe(path, &info) == HDD_IMAGE_OK);
+
+    strcpy(disk.fn, path);
+    path_normalize(disk.fn);
+    if (plat_dir_check(disk.fn)) /* opens like a file here */
+        good = 0;
+    for (int i = 0; i < HDD_NUM; i++) {
+        /* An unused number may still have a name, if only that is in 86box.cfg. */
+        if ((i != n) && !strcmp(hdd[i].fn, disk.fn))
+            good = 0;
+    }
+    if (!good)
+        always_log("Automation: hard disk %d: %s isn't there, isn't an image or is another disk's\n", n + 1, path);
+
+    disk.scsi_id = (uint8_t) ((bus << 4) | id);
+    if (good) {
+        hdd[n] = disk;
+        good   = scsi_disk_attach((uint8_t) n);
+    }
+    if (!good) {
+        respond_error("cannot load the image; the log says why");
+        return;
+    }
+
+    ui_sb_update_panes();
+    respond_hdd(n);
+}
+
+/* Whether hdd detach is done: the disk is out, or it stays. The reply is ready
+   then. */
+static int
+hdd_detach_done(int give_up)
+{
+    if (hdd[hdd_leaving].bus_type != HDD_BUS_SCSI) /* the settings were changed meanwhile */
+        respond_error("no such hard disk");
+    else if (scsi_disk_detach((uint8_t) hdd_leaving)) {
+        ui_sb_update_panes();
+        respond_hdd(hdd_leaving);
+    } else if (give_up) {
+        scsi_disk_detach_cancel((uint8_t) hdd_leaving);
+        respond_error("busy");
+    } else
+        return 0;
+
+    return 1;
+}
+
+/* Returns whether the request is answered: a disk in the middle of a command
+   has to finish it first. */
+static int
+cmd_hdd(int argc, char **argv, char **rest)
+{
+    if ((argc >= 6) && !strcmp(argv[1], "attach"))
+        cmd_hdd_attach(argv, rest[5]);
+    else if ((argc == 3) && !strcmp(argv[1], "detach")) {
+        const int n = hdd_number(argv[2]);
+
+        if ((n < 0) || (hdd[n].bus_type == HDD_BUS_DISABLED))
+            respond_error("no such hard disk");
+        else if (hdd[n].bus_type != HDD_BUS_SCSI)
+            respond_error("not a SCSI disk");
+        else {
+            hdd_leaving = n;
+            return hdd_detach_done(0);
+        }
+    } else
+        respond_error("usage: hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path> | hdd detach <disk>");
+
+    return 1;
 }
 
 void
@@ -871,7 +1322,7 @@ automation_reset(int hard)
 
 /* Every block each sound stream hands to the host backend comes here first,
    on whichever thread made it. The streams the sound core polls on emulated
-   timers (main, music, wavetable, ym2151) are sample-exact: frame n of a
+   timers (main, music, wavetable, ym2151, speaker, modem) are sample-exact: frame n of a
    recording is at start_ms + n / rate. The CD, floppy, hard disk and MIDI
    synth streams are rendered on their own threads, so their timing is only
    as good as the moment each block arrives. */
@@ -881,7 +1332,8 @@ static void sb_base64(strbuf_t *sb, const uint8_t *data, size_t len);
 #define AUD_RING_SECONDS 30
 #define AUD_MAX_SEGS     16
 
-static const char *aud_names[I_MAX] = { "main", "music", "wavetable", "cd", "fdd", "hdd", "ym2151", "midi" };
+static const char *aud_names[I_MAX] = { "main", "music", "wavetable", "cd", "fdd", "hdd", "ym2151", "midi",
+                                         "speaker", "modem" };
 
 typedef struct {
     int16_t *ring; /* stereo frames, the last AUD_RING_SECONDS */
@@ -936,7 +1388,8 @@ static double   aud_onset_ms;
 static int
 aud_exact(int src)
 {
-    return (src == I_NORMAL) || (src == I_MUSIC) || (src == I_WT) || (src == I_YM2151);
+    return (src == I_NORMAL) || (src == I_MUSIC) || (src == I_WT) || (src == I_YM2151) ||
+           (src == I_SPEAKER) || (src == I_MODEM);
 }
 
 static void
@@ -991,7 +1444,7 @@ aud_close_seg(aud_t *a)
 }
 
 void
-automation_audio(int src, const void *buf, int size, int is_float)
+automation_audio(int src, const void *buf, int size)
 {
     aud_t *a;
     int    n = size / 2;
@@ -1011,14 +1464,7 @@ automation_audio(int src, const void *buf, int size, int is_float)
         aud_scratch     = realloc(aud_scratch, size * sizeof(int16_t));
         aud_scratch_len = size;
     }
-    if (is_float) {
-        const float *f = (const float *) buf;
-        for (int i = 0; i < size; i++) {
-            float v = f[i] * 32768.0f;
-            aud_scratch[i] = (v >= 32767.0f) ? 32767 : ((v <= -32768.0f) ? -32768 : (int16_t) v);
-        }
-    } else
-        memcpy(aud_scratch, buf, size * sizeof(int16_t));
+    memcpy(aud_scratch, buf, size * sizeof(int16_t));
 
     if (!a->ring || (a->rate != rate)) {
         if (a->open) {
@@ -1727,6 +2173,8 @@ static void
 disconnected(UNUSED(void *priv))
 {
     if (cmd != CMD_NONE) {
+        if (cmd == CMD_HDD_DETACH)
+            scsi_disk_detach_cancel((uint8_t) hdd_leaving);
         cmd = CMD_NONE;
         if (cmd_was_held)
             runctl_set_hold(1, 0);
@@ -1795,6 +2243,11 @@ end_timed_stopped(int matched, const char *stopped)
     if (cmd_was_held)
         runctl_set_hold(1, 0);
     cmd_was_held = 0;
+    if (which == CMD_HDD_DETACH) {
+        hdd_detach_done(1);
+        complete();
+        return;
+    }
     resp.len = 0;
     sb_printf(&resp, "{\"ok\":true,\"ms\":%llu,\"frames\":%llu,\"held\":%s",
               (unsigned long long) emu_ms, (unsigned long long) frame_count, is_held() ? "true" : "false");
@@ -2263,6 +2716,34 @@ handle_request(char *line)
                 end_timed(1);
             return;
         }
+    } else if (!strcmp(argv[0], "serial") && (argc == 3) && !strcmp(argv[1], "hangup")) {
+        /* serial hangup <port>: the far end of a modem call hangs up */
+        char *end;
+        long  port = strtol(argv[2], &end, 10);
+        if ((*end != '\0') || (port < 1) || (port > SERIAL_MAX) || !com_ports[port - 1].enabled) {
+            respond_error("no such port");
+        } else if (!com_ports[port - 1].device || (char_get_device(com_ports[port - 1].device) != &char_modem_device) ||
+                   !com_ports[port - 1].char_port.attached) {
+            respond_error("not a modem");
+        } else {
+            const int was = char_modem_hangup(com_ports[port - 1].char_port.chardev.priv);
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"was_connected\":%s}", port, was ? "true" : "false");
+        }
+    } else if (!strcmp(argv[0], "serial") && (argc == 4) && !strcmp(argv[1], "cut")) {
+        /* serial cut <port> <mask>: wires cut between the port and its backend */
+        char *end, *mask_end;
+        long  port = strtol(argv[2], &end, 10);
+        long  mask = strtol(argv[3], &mask_end, 0);
+        if ((*end != '\0') || (port < 1) || (port > SERIAL_MAX) || !com_ports[port - 1].enabled) {
+            respond_error("no such port");
+        } else if ((mask_end == argv[3]) || (*mask_end != '\0') || (mask < 0) || (mask > 255)) {
+            respond_error("bad mask");
+        } else {
+            serial_cut_set((int) port - 1, (uint8_t) mask);
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"port\":%ld,\"mask\":%ld}", port, mask);
+        }
     } else if (!strcmp(argv[0], "serial") && (argc >= 3) && (argc <= 5) && !strcmp(argv[1], "read")) {
         cmd_serial_read(argc, argv);
     } else if (!strcmp(argv[0], "serial") && (argc == 4) && !strcmp(argv[1], "write")) {
@@ -2411,6 +2892,8 @@ handle_request(char *line)
             thread_release_mutex(frame_mutex);
         } else
             respond_error("usage: record start <interval_ms> [<dir>] | record stop | record pull [<max_frames>]");
+    } else if (!strcmp(argv[0], "panel") && (argc == 1)) {
+        cmd_panel();
     } else if (!strcmp(argv[0], "info")) {
         cmd_info();
     } else if (!strcmp(argv[0], "text")) {
@@ -2658,6 +3141,28 @@ handle_request(char *line)
             }
         } else
             respond_error("usage: fdd load <drive> <path> | fdd eject <drive>");
+    } else if (!strcmp(argv[0], "net") && (argc >= 3) && (argc <= 4) && !strcmp(argv[1], "connect")) {
+        /* net connect <card> [on|off]: the cable, as the network menu's "Connected" */
+        char *end;
+        long  id = strtol(argv[2], &end, 10);
+        if ((*end != '\0') || !net_card_exists(id)) {
+            respond_error("no such network card");
+        } else if ((argc == 4) && strcmp(argv[3], "on") && strcmp(argv[3], "off")) {
+            respond_error("usage: net connect <card> [on|off]");
+        } else {
+            if (argc == 4)
+                network_connect((int) id, !strcmp(argv[3], "on"));
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"card\":%ld,\"connected\":%s}", id,
+                      network_is_connected((int) id) ? "true" : "false");
+        }
+    } else if (!strcmp(argv[0], "pccard")) {
+        cmd_pccard(argc, argv);
+    } else if (!strcmp(argv[0], "hdd")) {
+        if (!cmd_hdd(argc, argv, rest)) {
+            begin_timed(CMD_HDD_DETACH, HDD_DETACH_MS);
+            return;
+        }
     } else if (!strcmp(argv[0], "cd") && (argc >= 3)) {
         /* cd load <drive> <path> | cd eject <drive> */
         int id = atoi(argv[2]);
@@ -2684,6 +3189,43 @@ handle_request(char *line)
                 respond_error("cannot load the image; the log says why");
         } else
             respond_error("usage: cd load <drive> <path> | cd eject <drive>");
+    } else if (!strcmp(argv[0], "tape") && (argc >= 3)) {
+        /* tape load <drive> <path> | tape eject <drive> */
+        char *end;
+        long  id = strtol(argv[2], &end, 10);
+        if ((*end != '\0') || (id < 0) || (id >= TAPE_NUM) || (tape_drives[id].bus_type == TAPE_BUS_DISABLED)) {
+            respond_error("no such tape drive");
+        } else if (!strcmp(argv[1], "eject") && (argc == 3)) {
+            tape_drive_eject((int) id);
+            ui_sb_update_icon_state(SB_TAPE | (int) id, 1);
+            ui_sb_update_icon_wp(SB_TAPE | (int) id, 0);
+            respond_ok_time();
+        } else if (!strcmp(argv[1], "load") && (argc >= 4)) {
+            const char *path    = rest[3];
+            const int   wp      = !strncmp(path, "wp://", 5);
+            int         created = 0;
+
+            /* A new tape, as the menu's "New image": blank, for the drive's medium. */
+            if (!plat_file_check(path + wp * 5))
+                created = wp ? -1 : (tape_image_create_blank(path, tape_drives[id].medium_type) ? 1 : -2);
+
+            if (created == -1)
+                respond_error("no such file");
+            else if (created == -2)
+                respond_error("cannot create the image");
+            else if (!tape_drive_mount((int) id, path, wp) || !tape_drives[id].image_path[0]) {
+                ui_sb_update_icon_state(SB_TAPE | (int) id, 1);
+                respond_error("cannot load the image; the log says why");
+            } else {
+                ui_sb_update_icon_state(SB_TAPE | (int) id, 0);
+                ui_sb_update_icon_wp(SB_TAPE | (int) id, tape_drives[id].read_only);
+                respond_ok_time();
+                resp.len--; /* reopen the object */
+                sb_printf(&resp, ",\"wp\":%s,\"created\":%s}", tape_drives[id].read_only ? "true" : "false",
+                          created ? "true" : "false");
+            }
+        } else
+            respond_error("usage: tape load <drive> <path> | tape eject <drive>");
     } else if (!strcmp(argv[0], "rdisk") && (argc >= 3)) {
         /* rdisk load <drive> <path> | rdisk eject <drive> */
         int      id  = atoi(argv[2]);
@@ -2893,6 +3435,14 @@ automation_quantum(void)
             end_timed(0);
         else
             timed_extra[0] = '\0';
+    } else if (cmd == CMD_HDD_DETACH) {
+        if (hdd_detach_done(emu_ms >= cmd_deadline)) {
+            cmd = CMD_NONE;
+            if (cmd_was_held)
+                runctl_set_hold(1, 0);
+            cmd_was_held = 0;
+            complete();
+        }
     } else if (emu_ms >= cmd_deadline)
         end_timed(-1);
 }

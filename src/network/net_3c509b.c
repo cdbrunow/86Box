@@ -2796,8 +2796,11 @@ el3_init(const device_t *info)
         el3_eeprom_save(dev);
     }
     /* The Plug and Play card before the power-up reset, which loads its
-       registers with the EEPROM's configuration as every reset does. */
-    if (!dev->mca) {
+       registers with the EEPROM's configuration as every reset does.  An ISA
+       card's only: a PC Card has none, and one put in while the machine runs
+       would add the ISA Plug and Play device after the PC Card slots, so that
+       a hard reset closed it, freeing the card's part of it, before the card. */
+    if (!dev->mca && !dev->pccard) {
         el3_pnp_load_rom(dev);
         dev->pnp_card = isapnp_add_card(dev->pnp_rom, sizeof(dev->pnp_rom), el3_pnp_config_changed, NULL, NULL, NULL, dev);
         isapnp_set_device_defaults(dev->pnp_card, 0, &dev->pnp_power_up);
@@ -2841,6 +2844,10 @@ el3_close(void *priv)
 
     if (dev == NULL)
         return;
+    /* A hard reset closes the newest device first, and the ISA Plug and Play
+       one, added by the first card that needed it, may be gone already with
+       every card on it. */
+    dev->pnp_card = NULL;
     el3_deactivate(dev);
     if (!dev->mca && !dev->pccard) {
         for (uint16_t p = 0x100; p < 0x200; p += 0x10)

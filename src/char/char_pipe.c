@@ -27,6 +27,8 @@
 #    include <errno.h>
 #    include <unistd.h>
 #    include <fcntl.h>
+#    include <signal.h>
+#    include <pthread.h>
 #    include <sys/stat.h>
 #endif
 #define HAVE_STDARG_H
@@ -77,8 +79,138 @@ typedef struct {
     char        *path_out;
     int          fd_in;
     int          fd_out;
+
+    /* Handshake lines, carried through <path>.ctl.out and <path>.ctl.in. */
+    unsigned int lines                 : 1;
+    unsigned int block_connect_ctl_in  : 1;
+    unsigned int block_connect_ctl_out : 1;
+    unsigned int ctl_in_valid          : 1; /* a .ctl.in byte has arrived */
+    unsigned int ctl_polling           : 1;
+    char        *path_ctl_in;
+    char        *path_ctl_out;
+    int          fd_ctl_in;
+    int          fd_ctl_out;
+    uint8_t      ctl_in;  /* last CTS/DSR/RI/DCD byte from the far end */
+    uint8_t      ctl_out; /* our DTR/RTS/BREAK */
+    uint32_t     ctl_last_write;
+    uint32_t     ctl_last_poll;
 #endif
 } char_pipe_t;
+
+#ifndef _WIN32
+#    define CHAR_PIPE_CTL_OUT_MASK (CHAR_COM_DTR | CHAR_COM_RTS | CHAR_COM_BREAK)
+#    define CHAR_PIPE_CTL_IN_MASK  (CHAR_COM_CTS | CHAR_COM_DSR | CHAR_COM_RI | CHAR_COM_DCD)
+#    define CHAR_PIPE_KEEPALIVE_MS 2000
+#    define CHAR_PIPE_CTL_POLL_MS  10
+
+/* Write the line state to .ctl.out. Returns 0 if the reader went away, in
+   which case the FIFO is closed for a later reconnect. A reader that stops
+   reading only costs us the byte: the next change or keepalive repeats it.
+   SIGPIPE is held off for the write, since nothing else ignores it. */
+static int
+char_pipe_ctl_write(char_pipe_t *dev, uint8_t val)
+{
+    if (!CHAR_FD_VALID(dev->fd_ctl_out))
+        return 0;
+
+    sigset_t pipe_set;
+    sigset_t old_set;
+    sigset_t pending;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    sigemptyset(&pending);
+    sigpending(&pending);
+    int was_pending = sigismember(&pending, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
+
+    ssize_t ret = write(dev->fd_ctl_out, &val, 1);
+    int     err = errno;
+
+    if ((ret < 0) && (err == EPIPE) && !was_pending) {
+        sigemptyset(&pending);
+        sigpending(&pending);
+        if (sigismember(&pending, SIGPIPE)) {
+            int sig;
+            sigwait(&pipe_set, &sig);
+        }
+    }
+    pthread_sigmask(SIG_SETMASK, &old_set, NULL);
+
+    dev->ctl_last_write = plat_get_ticks();
+    if ((ret < 0) && (err != EAGAIN) && (err != EWOULDBLOCK) && (err != EINTR)) {
+        char_pipe_log(dev->log, "Control write failed (%d)\n", err);
+        close(dev->fd_ctl_out);
+        dev->fd_ctl_out = -1;
+        return 0;
+    }
+    return 1;
+}
+
+/* Take the far end's lines from .ctl.in, and send the keepalive. Never
+   blocks; returns 1 if the lines the guest sees may have changed. */
+static int
+char_pipe_ctl_poll(char_pipe_t *dev)
+{
+    int changed = 0;
+
+    if (!dev->lines)
+        return 0;
+
+    uint32_t now = plat_get_ticks();
+    if ((now - dev->ctl_last_poll) < CHAR_PIPE_CTL_POLL_MS)
+        return 0;
+    dev->ctl_last_poll = now;
+
+    if (CHAR_FD_VALID(dev->fd_ctl_in)) {
+        uint8_t buf[64];
+        ssize_t ret;
+        while ((ret = read(dev->fd_ctl_in, buf, sizeof(buf))) > 0) {
+            uint8_t val = buf[ret - 1] & CHAR_PIPE_CTL_IN_MASK;
+            if (!dev->ctl_in_valid || (val != dev->ctl_in)) {
+                char_pipe_log(dev->log, "Far end lines: %02X\n", val);
+                changed = 1;
+            }
+            dev->ctl_in       = val;
+            dev->ctl_in_valid = 1;
+        }
+        /* 0 is end of file: nobody has .ctl.in open for writing right now.
+           Keep it open, so the next writer is heard, and keep the last state. */
+        if ((ret < 0) && (errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR)) {
+            char_pipe_log(dev->log, "Control read failed (%d)\n", errno);
+            close(dev->fd_ctl_in);
+            dev->fd_ctl_in    = -1;
+            changed          |= dev->ctl_in_valid;
+            dev->ctl_in_valid = 0;
+            dev->ctl_in       = 0;
+        }
+    }
+
+    if (CHAR_FD_VALID(dev->fd_ctl_out) && ((now - dev->ctl_last_write) >= CHAR_PIPE_KEEPALIVE_MS))
+        char_pipe_ctl_write(dev, dev->ctl_out);
+
+    return changed;
+}
+
+static void
+char_pipe_ctl_update(char_pipe_t *dev)
+{
+    /* char_update_status() may come back here through char_pipe_status(). */
+    if (dev->ctl_polling)
+        return;
+    dev->ctl_polling = 1;
+    if (char_pipe_ctl_poll(dev))
+        char_update_status(dev->port);
+    dev->ctl_polling = 0;
+}
+
+static int
+char_pipe_ctl_needs_connect(char_pipe_t *dev)
+{
+    if (CHAR_FD_VALID(dev->fd_in) && (dev->fd_in == dev->fd_out)) /* PTY mode has no control FIFOs */
+        return 0;
+    return dev->lines && ((!CHAR_FD_VALID(dev->fd_ctl_in) && !dev->block_connect_ctl_in) || (!CHAR_FD_VALID(dev->fd_ctl_out) && !dev->block_connect_ctl_out));
+}
+#endif
 
 static void
 char_pipe_disconnect(char_pipe_t *dev, int fds)
@@ -109,13 +241,32 @@ char_pipe_disconnect(char_pipe_t *dev, int fds)
             dev->fd_out = -1;
         }
     }
+    if (fds & 4) { /* control FIFOs */
+        if (CHAR_FD_VALID(dev->fd_ctl_out)) {
+            char_pipe_ctl_write(dev, 0x00); /* best effort: drop our lines */
+            if (CHAR_FD_VALID(dev->fd_ctl_out))
+                close(dev->fd_ctl_out);
+            dev->fd_ctl_out = -1;
+        }
+        if (CHAR_FD_VALID(dev->fd_ctl_in)) {
+            close(dev->fd_ctl_in);
+            dev->fd_ctl_in = -1;
+        }
+        dev->ctl_in_valid = 0;
+        dev->ctl_in       = 0;
+    }
 
-    int prev_in           = dev->block_connect_in;
-    int prev_out          = dev->block_connect_out;
-    dev->block_connect_in = dev->block_connect_out = 1;
+    int prev_in               = dev->block_connect_in;
+    int prev_out              = dev->block_connect_out;
+    int prev_ctl_in           = dev->block_connect_ctl_in;
+    int prev_ctl_out          = dev->block_connect_ctl_out;
+    dev->block_connect_in     = dev->block_connect_out = 1;
+    dev->block_connect_ctl_in = dev->block_connect_ctl_out = 1;
     char_update_status(dev->port);
-    dev->block_connect_in  = prev_in;
-    dev->block_connect_out = prev_out;
+    dev->block_connect_in      = prev_in;
+    dev->block_connect_out     = prev_out;
+    dev->block_connect_ctl_in  = prev_ctl_in;
+    dev->block_connect_ctl_out = prev_ctl_out;
 #endif
 }
 
@@ -279,6 +430,48 @@ client:
             }
         }
     }
+
+    /* Connect or create the control FIFOs, the same way. */
+    for (int i = 0; dev->lines && (dev->fd_in != dev->fd_out) && (i <= 1); i++) {
+        int *target = (i == 0) ? &dev->fd_ctl_out : &dev->fd_ctl_in;
+        if (CHAR_FD_VALID(*target))
+            continue;
+
+        const char *path       = ((i ^ dev->direction) == 0) ? dev->path_ctl_out : dev->path_ctl_in;
+        int         create_err = 0;
+        if (mkfifo(path, 0666)) {
+            create_err = errno;
+            char_pipe_log(dev->log, "Control %s mkfifo failed (%d)\n", (i == 0) ? "output" : "input", create_err);
+        }
+
+        *target = open(path, ((i == 0) ? O_WRONLY : O_RDONLY) | O_NONBLOCK);
+        if (CHAR_FD_VALID(*target)) {
+            char_pipe_log(dev->log, "Connected to control %s pipe: %s\n", (i == 0) ? "output" : "input", path);
+            if (i == 0) {
+                dev->block_connect_ctl_out = !dev->reconnect;
+                char_pipe_ctl_write(dev, dev->ctl_out); /* tell the far end where we stand */
+            } else {
+                dev->block_connect_ctl_in = !dev->reconnect;
+            }
+        } else {
+            int err = errno;
+            char_pipe_log(dev->log, "Control %s open failed (%d)\n", (i == 0) ? "output" : "input", err);
+
+            if ((i == 0) && (err == ENXIO)) /* nobody is reading the control out pipe yet */
+                continue;
+
+            for (int j = 0; j <= 1; j++) {
+                snprintf(msg, sizeof(msg), (j == 0) ? plat_get_string(STRING_CHARDEV_CONNECT_ERROR) : plat_get_string(STRING_CHARDEV_CREATE_ERROR), dev->port->name, path, strerror(err));
+                if (startup)
+                    ui_msgbox(MBX_ERROR, msg);
+                else
+                    char_pipe_log(dev->log, "%s\n", msg);
+                err = create_err;
+                if (!err)
+                    break;
+            }
+        }
+    }
 #endif
 
 #ifndef _WIN32
@@ -321,6 +514,9 @@ retry:
             char_pipe_disconnect(dev, 1);
             if (!dev->block_connect && !connect)
 #else
+    if (dev->lines)
+        char_pipe_ctl_update(dev);
+
     int     connect = !CHAR_FD_VALID(dev->fd_in) && !dev->block_connect_in;
     ssize_t ret     = 0;
 retry:
@@ -398,11 +594,40 @@ char_pipe_status(void *priv)
         char_pipe_connect(dev, 0);
     return CHAR_FD_VALID(dev->fd) ? (ret | CHAR_COM_DSR | CHAR_COM_DCD | CHAR_COM_CTS) : CHAR_DISCONNECTED;
 #else
-    if ((!CHAR_FD_VALID(dev->fd_in) && !dev->block_connect_in) || (!CHAR_FD_VALID(dev->fd_out) && !dev->block_connect_out))
+    if ((!CHAR_FD_VALID(dev->fd_in) && !dev->block_connect_in) || (!CHAR_FD_VALID(dev->fd_out) && !dev->block_connect_out) || char_pipe_ctl_needs_connect(dev))
         char_pipe_connect(dev, 0);
-    return (CHAR_FD_VALID(dev->fd_in) ? (ret | CHAR_COM_DSR | CHAR_COM_DCD) : CHAR_RX_DISCONNECTED) | (CHAR_FD_VALID(dev->fd_out) ? (ret | CHAR_COM_CTS) : CHAR_TX_DISCONNECTED);
+
+    uint32_t in_lines  = CHAR_COM_DSR | CHAR_COM_DCD;
+    uint32_t out_lines = CHAR_COM_CTS;
+    if (dev->lines) {
+        char_pipe_ctl_update(dev);
+
+        /* Only what the far end said, and nothing before it says anything. */
+        uint32_t far = dev->ctl_in_valid ? dev->ctl_in : 0;
+        in_lines     = far & (CHAR_COM_DSR | CHAR_COM_DCD | CHAR_COM_RI);
+        out_lines    = far & CHAR_COM_CTS;
+    }
+    return (CHAR_FD_VALID(dev->fd_in) ? (ret | in_lines) : CHAR_RX_DISCONNECTED) | (CHAR_FD_VALID(dev->fd_out) ? (ret | out_lines) : CHAR_TX_DISCONNECTED);
 #endif
 }
+
+#ifndef _WIN32
+static void
+char_pipe_control(uint32_t flags, void *priv)
+{
+    char_pipe_t *dev = (char_pipe_t *) priv;
+
+    uint8_t val = flags & CHAR_PIPE_CTL_OUT_MASK;
+    if (val == dev->ctl_out)
+        return;
+    dev->ctl_out = val;
+
+    if (!CHAR_FD_VALID(dev->fd_ctl_out) && !dev->block_connect_ctl_out)
+        char_pipe_connect(dev, 0); /* sends the new state if it connects */
+    else
+        char_pipe_ctl_write(dev, val);
+}
+#endif
 
 static void
 char_pipe_close(void *priv)
@@ -412,11 +637,13 @@ char_pipe_close(void *priv)
     char_pipe_log(dev->log, "close()\n");
     log_close(dev->log);
 
-    char_pipe_disconnect(dev, 3);
+    char_pipe_disconnect(dev, 7);
 
 #ifndef _WIN32
     free(dev->path_in);
     free(dev->path_out);
+    free(dev->path_ctl_in);
+    free(dev->path_ctl_out);
 #endif
 
     free(dev);
@@ -446,6 +673,17 @@ char_pipe_init(const device_t *info)
     snprintf(dev->path_in, len, "%s.in", path);
     dev->path_out = (char *) calloc(1, ++len);
     snprintf(dev->path_out, len, "%s.out", path);
+
+    /* Handshake lines: COM only, and only for FIFOs. */
+    dev->lines = !(info->flags & DEVICE_LPT) && !!device_get_config_int("lines");
+    if (dev->lines) {
+        len               = dev->path_len + 8;
+        dev->path_ctl_in  = (char *) calloc(1, len);
+        snprintf(dev->path_ctl_in, len, "%s.ctl.in", path);
+        dev->path_ctl_out = (char *) calloc(1, ++len);
+        snprintf(dev->path_ctl_out, len, "%s.ctl.out", path);
+    }
+    dev->fd_ctl_in = dev->fd_ctl_out = -1;
 #endif
     dev->mode      = device_get_config_int("mode");
     dev->reconnect = !!device_get_config_int("reconnect");
@@ -470,7 +708,11 @@ char_pipe_init(const device_t *info)
                 break;
         }
     }
+#ifdef _WIN32
     dev->port = char_attach(flags, char_pipe_read, char_pipe_write, char_pipe_status, NULL, NULL, dev);
+#else
+    dev->port = char_attach(flags, char_pipe_read, char_pipe_write, char_pipe_status, dev->lines ? char_pipe_control : NULL, NULL, dev);
+#endif
     dev->log  = char_log_open(dev->port, "Pipe");
     char_pipe_log(dev->log, "init(%s)\n", path);
 
@@ -486,7 +728,7 @@ char_pipe_init(const device_t *info)
 }
 
 // clang-format off
-static const device_config_t char_pipe_config[] = {
+static const device_config_t char_pipe_lpt_config[] = {
     {
         .name         = "lpt_mode",
         .description  = "Parallel cable",
@@ -543,6 +785,64 @@ static const device_config_t char_pipe_config[] = {
     },
     { .name = "", .description = "", .type = CONFIG_END }
 };
+
+static const device_config_t char_pipe_com_config[] = {
+    {
+        .name           = "path",
+        .description    = "Pipe path",
+#ifdef _WIN32
+        .type           = CONFIG_STRING,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+#else
+        .type           = CONFIG_FNAME,
+        .default_string = NULL,
+        .default_int    = 1,
+        .file_filter    = "FIFO / terminal (*.*)|*.*",
+#endif
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    {
+        .name         = "mode",
+        .description  = "Mode",
+        .type         = CONFIG_SELECTION,
+        .default_int  = CHAR_PIPE_MODE_AUTO,
+        .selection    = {
+            { .description = "Auto",   .value = CHAR_PIPE_MODE_AUTO   },
+            { .description = "Server", .value = CHAR_PIPE_MODE_SERVER },
+            { .description = "Client", .value = CHAR_PIPE_MODE_CLIENT },
+            { NULL                                                    }
+        }
+    },
+    {
+        .name           = "reconnect",
+        .description    = "Reconnect automatically",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 1,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+#ifndef _WIN32
+    {
+        .name           = "lines",
+        .description    = "Carry handshake lines",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+#endif
+    { .name = "", .description = "", .type = CONFIG_END }
+};
 // clang-format on
 
 const device_t char_pipe_com_device = {
@@ -556,7 +856,7 @@ const device_t char_pipe_com_device = {
     .available     = NULL,
     .speed_changed = NULL,
     .force_redraw  = NULL,
-    .config        = &char_pipe_config[1]
+    .config        = char_pipe_com_config
 };
 
 const device_t char_pipe_lpt_device = {
@@ -570,5 +870,5 @@ const device_t char_pipe_lpt_device = {
     .available     = NULL,
     .speed_changed = NULL,
     .force_redraw  = NULL,
-    .config        = char_pipe_config
+    .config        = char_pipe_lpt_config
 };

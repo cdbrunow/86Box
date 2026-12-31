@@ -128,8 +128,7 @@ typedef struct {
     int   scb_id;
     int   adapter_id;
     int   assign;
-    int   drive_present[8];
-    int   id_connected;
+    int   target_present; /* The SCB's device answered its selection. */
 
     int cmd_status;
     int cir_status;
@@ -484,23 +483,15 @@ spock_process_imm_cmd(spock_t *scsi)
                 if (scsi->command & (1 << 23)) {
                     spock_log("Assign: adapter id=%d\n", adapter_id);
                     scsi->dev_id[adapter_id].phys_id = -1;
-                    scsi->id_connected = 0;
                     spock_set_irq(scsi, scsi->attention & 0x0f, IRQ_TYPE_IMM_CMD_COMPLETE);
                 } else {
                     if (phys_id != scsi->adapter_id) {
                         scsi->dev_id[adapter_id].phys_id = phys_id;
                         scsi->dev_id[adapter_id].lun_id  = lun_id;
-                        if (scsi_device_present(&scsi_devices[scsi->bus][phys_id])) {
-                            scsi->drive_present[scsi->id_connected] = 1;
-                            if (lun_id == 0)
-                                scsi->id_connected++;
-                        } else
-                            scsi->drive_present[scsi->id_connected] = 0;
 
                         spock_log("Assign: adapter dev=%d, scsi ID=%i, LUN=%i, attention devsel=%d.\n", adapter_id, scsi->dev_id[adapter_id].phys_id, scsi->dev_id[adapter_id].lun_id, scsi->attention & 0x0f);
                         spock_set_irq(scsi, scsi->attention & 0x0f, IRQ_TYPE_IMM_CMD_COMPLETE);
                     } else { /*Can not assign adapter*/
-                        scsi->id_connected = 0;
                         spock_log("Assign: PUN=%d, cannot assign adapter.\n", phys_id);
                         spock_set_irq(scsi, scsi->attention & 0x0f, IRQ_TYPE_COMMAND_FAIL);
                     }
@@ -534,7 +525,6 @@ spock_process_imm_cmd(spock_t *scsi)
             spock_set_irq(scsi, scsi->attention & 0x0f, IRQ_TYPE_IMM_CMD_COMPLETE);
             break;
         case CMD_RESET:
-            scsi->id_connected = 0;
             spock_log("Reset command, attention=%02x.\n", scsi->attention & 0x0f);
             if ((scsi->attention & 0x0f) == 0x0f) { /*Adapter reset*/
                 for (i = 0; i < 8; i++)
@@ -879,7 +869,7 @@ spock_execute_cmd(spock_t *scsi, scb_t *scb)
 
             case 2: /* Wait */
                 if (scsi->scsi_state == SCSI_STATE_IDLE) {
-                    if (scsi->drive_present[scsi->scb_id]) {
+                    if (scsi->target_present) {
                         if (scsi->last_status == SCSI_STATUS_OK) {
                             scsi->scb_state = 3;
                             spock_log("Status is Good on device ID %d, cdb id = %d, devsel = %d.\n", scsi->scb_id, scsi->cdb_id, scsi->attention & 0x0f);
@@ -928,6 +918,17 @@ spock_execute_cmd(spock_t *scsi, scb_t *scb)
     } while (scsi->scb_state != old_scb_state);
 }
 
+/* Whether the device that the SCB is for is on the bus now: disks come and go
+   while the machine runs, so what an assignment once found doesn't tell. */
+static int
+spock_target_present(const spock_t *scsi)
+{
+    const int phys_id = scsi->dev_id[scsi->scb_id].phys_id;
+
+    return (scsi->scb_id != 15) && (phys_id >= 0) && (phys_id < SCSI_ID_MAX) &&
+           scsi_device_present(&scsi_devices[scsi->bus][phys_id]);
+}
+
 static void
 spock_process_scsi(spock_t *scsi, scb_t *scb)
 {
@@ -940,7 +941,8 @@ spock_process_scsi(spock_t *scsi, scb_t *scb)
 
         case SCSI_STATE_SELECT:
             spock_log("Selecting ID %d, SCB ID %d, LUN %d, adapter id = %d.\n", scsi->cdb_id, scsi->scb_id, scsi->dev_id[scsi->scb_id].lun_id, scsi->attention);
-            if (scsi->drive_present[scsi->scb_id]) {
+            scsi->target_present = spock_target_present(scsi);
+            if (scsi->target_present) {
                 scsi->scsi_state = SCSI_STATE_SEND_COMMAND;
                 spock_log("Device selected at ID %i.\n", scsi->cdb_id);
             } else {
@@ -955,6 +957,13 @@ spock_process_scsi(spock_t *scsi, scb_t *scb)
             break;
 
         case SCSI_STATE_SEND_COMMAND:
+            /* It may have been taken out since. */
+            scsi->target_present = spock_target_present(scsi);
+            if (!scsi->target_present) {
+                scsi->scsi_state = SCSI_STATE_END_PHASE;
+                break;
+            }
+
             spock_log("Send Command ID=%d.\n", scsi->dev_id[scsi->scb_id].phys_id);
             sd = &scsi_devices[scsi->bus][scsi->dev_id[scsi->scb_id].phys_id];
             memset(scsi->temp_cdb, 0x00, 12);
@@ -1197,7 +1206,6 @@ spock_reset(void *priv)
     scsi->in_invalid     = 0;
     scsi->attention_wait = 0;
     scsi->basic_ctrl     = 0;
-    scsi->id_connected   = 0;
     scsi->cir_pending[0] = 0;
     scsi->cir_pending[1] = 0;
     scsi->cir_pending[2] = 0;

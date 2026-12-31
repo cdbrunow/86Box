@@ -1,4 +1,5 @@
 if(BUILD_TESTING)
+    add_subdirectory(pc98)
     add_executable(cartridge_tests
         cartridge_test.cpp
         ../../src/device/cartridge.c
@@ -27,7 +28,9 @@ if(BUILD_TESTING)
     add_executable(serial_backend_tests
         serial_backend_test.cpp
         ../../src/device/serial_backend.c
+        ../../src/device/serial_host.c
     )
+    target_compile_definitions(serial_backend_tests PRIVATE IS_TEST)
     target_include_directories(serial_backend_tests PRIVATE
         ${PROJECT_SOURCE_DIR}/src/include
         ${PROJECT_BINARY_DIR}/src/include
@@ -81,3 +84,31 @@ if(BUILD_TESTING)
 endif()
 
 add_subdirectory(modem)
+
+if(BUILD_TESTING AND NOT WIN32)
+    add_executable(char_pipe_tests
+        char_pipe_test.cpp
+        ../../src/char/char_pipe.c
+    )
+    target_compile_definitions(char_pipe_tests PRIVATE IS_TEST)
+    target_include_directories(char_pipe_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    target_link_libraries(char_pipe_tests PRIVATE GTest::gtest_main)
+    include(GoogleTest)
+    gtest_discover_tests(char_pipe_tests)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(mca_serial_tests
+        mca_serial_test.c
+        ../../src/mca.c
+    )
+    target_include_directories(mca_serial_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/src/cpu
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    add_test(NAME mca_serial COMMAND mca_serial_tests)
+endif()

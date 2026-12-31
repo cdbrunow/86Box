@@ -330,6 +330,7 @@ modem_connection_type_name(int type)
 
 typedef struct modem_t {
     void       *log;
+    void       *sound_source;
     modem_profile_t profile;
     uint8_t     mac[6];
     ser_port_t *serial;
@@ -794,7 +795,7 @@ modem_voice_capture_set(modem_t *modem, bool enabled)
     modem->voice_capture_started = enabled;
     if (enabled) {
         sound_in_start_input();
-        int rate = al_capture_get_rate();
+        int rate = sound_backend_input_get_rate();
         if (rate <= 0)
             rate = SOUND_FREQ;
         voice_resampler_init(&modem->voice_capture_resample,
@@ -4331,11 +4332,36 @@ modem_accept_incoming_call(modem_t *modem)
     }
 }
 
+/* One millisecond of the escape sequence's guard time (S12, in 50ths of a
+   second). The DTE's silence counts in cmdpause, which every byte from the
+   DTE in data mode clears. After a guard time of silence the next escape
+   character (S2) is the first of the sequence: a sequence left short of
+   three is abandoned, as on a Hayes modem, whose escape characters must
+   each follow the last within the guard time. Three escape characters
+   followed by a guard time of silence return to command mode with OK. */
+static void
+modem_escape_guard_tick(modem_t *modem)
+{
+    const int guard_ms = modem->reg[MREG_GUARD_TIME] * 20;
+
+    /* Stop counting past the guard time, so a long silence can't overflow. */
+    if (modem->cmdpause <= guard_ms)
+        modem->cmdpause++;
+    if (modem->cmdpause <= guard_ms)
+        return;
+    if (modem->plusinc == 4) {
+        modem_log(modem->log, "Escape sequence triggered, returning to command mode\n");
+        modem->mode = MODEM_MODE_COMMAND;
+        modem_send_res(modem, ResOK);
+        modem->plusinc = 0;
+    } else
+        modem->plusinc = 1;
+}
+
 static void
 modem_cmdpause_timer_callback(void *priv)
 {
     modem_t *modem            = (modem_t *) priv;
-    uint32_t guard_threshold = 0;
     timer_on_auto(&modem->cmdpause_timer, 1000);
     modem_carrier_loss_tick(modem);
     const bool pnp_eligible = !modem->connected && !modem->ringing
@@ -4637,18 +4663,7 @@ modem_cmdpause_timer_callback(void *priv)
         && modem->mode != MODEM_MODE_VOICE_TX && modem->mode != MODEM_MODE_VOICE_RX
         && modem->mode != MODEM_MODE_VOICE_TR
         && !modem->fax_rx_active && !modem->fax_rx_complete_pending) {
-        modem->cmdpause++;
-        guard_threshold = (uint32_t) (modem->reg[MREG_GUARD_TIME] * 20);
-        if (modem->cmdpause > guard_threshold) {
-            if (modem->plusinc == 0) {
-                modem->plusinc = 1;
-            } else if (modem->plusinc == 4) {
-                modem_log(modem->log, "Escape sequence triggered, returning to command mode\n");
-                modem->mode = MODEM_MODE_COMMAND;
-                modem_send_res(modem, ResOK);
-                modem->plusinc = 0;
-            }
-        }
+        modem_escape_guard_tick(modem);
     }
 }
 
@@ -4753,7 +4768,7 @@ modem_init(UNUSED(const device_t *info))
     modem_sound_set_region(modem->sound, device_get_config_int("sound_region"));
     modem_load_sound_config(modem->sound);
     sound_in_add_handler(modem_voice_capture, modem);
-    sound_add_handler(modem_voice_playback, modem);
+    modem->sound_source = sound_source_add_stream(I_MODEM, modem_voice_playback, modem);
     modem->listen_port = device_get_config_int("listen_port");
     modem->telnet_mode = device_get_config_int("telnet_mode");
 
@@ -4875,7 +4890,8 @@ modem_close(void *priv)
     modem->listen_port = 0;
     modem_reset(modem);
     sound_in_remove_handler(modem_voice_capture, modem);
-    sound_remove_handler(modem_voice_playback, modem);
+    sound_source_remove(modem->sound_source);
+    modem->sound_source = NULL;
 
 #ifdef ENABLE_VSERVER
     vserver_close(modem->vserver);

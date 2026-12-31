@@ -92,7 +92,7 @@ startup), `frames` (frames rendered) and `held`.
 | `screenshot <path>` | Write the most recent frame of monitor 0 as a PNG file. Reply has `w`, `h`. |
 | `record start <interval_ms> [<dir>]` / `record stop` | Save the displayed frame every `interval_ms` of emulated time, whatever advances the clock (steps, waits, real time): with `<dir>` (which must exist) as `<dir>/<emulated ms>.png`; without, in memory for `record pull`, for a client on another machine. `stop` replies with the number of frames written. Each frame saved also gets a line in `<dir>/frames.jsonl`: `ms`, `cycles` (CPU cycles since the recording started, the time base the timers run on), `us` (the same in microseconds), `frame` (frames rendered since startup) and `audio`, each sample-exact sound stream's position in samples since `audio start`, when one is recording. |
 | `record pull [<max_frames>]` | The frames recorded in memory since the last pull, oldest first, at most `max_frames` (default 32): each with the same fields as a `frames.jsonl` line, `w`, `h`, `key`, and `zstd`, base64 zstd of the frame as RGB24 (`w` × `h` × 3 bytes), XORed byte by byte with the previous frame in the reply sequence unless `key`. Key frames come first and after a size change or a gap. With `lost` (frames skipped because more than 256 MB were waiting; the next frame after them is a key frame), `pending` (frames still waiting) and `recording`. Works after `record stop`, for the last frames. |
-| `audio start [<dir>]` / `audio stop` | Record every sound stream: with `<dir>`, as `<dir>/<stream>.wav`; without, in memory only, for a client on another machine to fetch with `audio pull`. The WAVs are (16-bit stereo, each at its own rate): `main` (the sound cards' digital audio, at the configured sample rate), `music` (OPL FM and the PC speaker, 49716 Hz), `wavetable`, `ym2151`, `cd`, `fdd`, `hdd`, `midi`. The streams polled on emulated timers (`main`, `music`, `wavetable`, `ym2151`) are sample-exact: frame n is at `start_ms + n * 1000 / rate`. The others are rendered on their own threads and are dated by when their blocks arrive. A stream whose rate changes goes on in a new segment (`<stream>-2.wav` and so on). `stop` replies with `start_ms` and each segment's `name`, `segment`, `rate`, `frames`, `start_ms`, `exact` and `file` (with a directory), and for a sample-exact stream `drift_frames`: frames written and pending, against the emulated time elapsed (0 means no gap). Capture runs whether or not the host has a sound device, and while fast-forwarding. |
+| `audio start [<dir>]` / `audio stop` | Record every sound stream: with `<dir>`, as `<dir>/<stream>.wav`; without, in memory only, for a client on another machine to fetch with `audio pull`. The WAVs are (16-bit stereo, each at its own rate): `main` (the sound cards' digital audio, at the configured sample rate), `music` (OPL FM, 49716 Hz), `wavetable`, `ym2151`, `cd`, `fdd`, `hdd`, `midi`, `speaker` (the PC speaker) and `modem` (every modem's speaker and voice), both at `main`'s rate. A machine has only the streams of what is in it: without a sound card there is no `main`. A PCjr or Tandy, whose sound chip mixes the speaker in, has it in `main`. The streams polled on emulated timers (`main`, `music`, `wavetable`, `ym2151`, `speaker`, `modem`) are sample-exact: frame n is at `start_ms + n * 1000 / rate`. The others are rendered on their own threads and are dated by when their blocks arrive. A stream whose rate changes goes on in a new segment (`<stream>-2.wav` and so on). `stop` replies with `start_ms` and each segment's `name`, `segment`, `rate`, `frames`, `start_ms`, `exact` and `file` (with a directory), and for a sample-exact stream `drift_frames`: frames written and pending, against the emulated time elapsed (0 means no gap). Capture runs whether or not the host has a sound device, and while fast-forwarding. |
 | `audio level <ms>` | Peak and RMS level (dBFS) of each stream over its last `ms` (up to 30 s), with `rate` and `last_ms`, when its last block arrived. |
 | `audio read <stream> <ms>` | The stream's last `ms` (up to 30 s) as base64 16-bit stereo `data`, with `rate`, `frames` and `end_ms`. |
 | `audio tone <hz> [<dBFS>]` | Feed a sine wave into guest audio input on both channels. The default level is −6 dBFS. Use `audio tone 0` to restore host input. |
@@ -100,8 +100,11 @@ startup), `frames` (frames rendered) and `held`.
 | `serial read <port> [<from> [<max>]]` | What the guest has sent on COM`<port>` from position `from` (default 0) on, at most `max` bytes (default and limit 65536), as hex `data`. With `from` and `next` (the `from` for the next read), `pos` (bytes sent so far), `lost` (bytes asked for that were no longer kept), `last_ms` (emulated time of the last byte), `pending` (bytes queued for the guest that it hasn't taken), `taken` (bytes it has taken), `attached`, and the lines: `dtr`, `rts`, `break` (set by the guest), `cts`, `dsr`, `dcd`, `ri` (seen by it). Fails if the port doesn't have the `automation` backend. |
 | `serial write <port> <hex>` | Queue bytes for the guest to receive on COM`<port>` (up to 65536 waiting). Reply has `queued` and `pending`; fails with `input queue full`, queueing nothing, if they don't fit. |
 | `serial lines <port> <cts> <dsr> <dcd> <ri>` | Set the modem status lines the guest sees, each 0 or 1 (CTS, DSR and DCD start on). Reply has the lines, as for `serial read`. |
-| `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. |
-| `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes. |
+| `serial hangup <port>` | On a port with the modem backend (`char_modem`), the far end of the call hangs up. Reply has `port` and `was_connected` (false, and nothing done, if there was no call). Fails with `not a modem` on any other backend. See [Modem calls](#modem-calls). |
+| `serial cut <port> <mask>` | Cut wires between COM`<port>` and its backend, whichever it is: `<mask>`, 0 to 255, is the sum of 1 TD, 2 RD, 4 RTS, 8 CTS, 16 DTR, 32 DSR, 64 DCD and 128 RI; 0 joins them all again. Reply has `port` and `mask`. Fails with `no such port` or `bad mask`. See [Cut wires](#cut-wires). |
+| `panel` | Everything a front panel shows, in one cheap poll: `ms`, `held`, `paused`, `speed_percent`, `kbd` (the guest's `num`, `caps` and `scroll` lock LEDs), `ind`, `serial` and, with the POST card, `post`. See [Front panels](#front-panels). |
+| `info` | Version, machine, CPU and clock, RAM, video and sound cards, mounted hard disk/floppy/CD images, `hard_resets`/`soft_resets` (every CPU reset, including a guest triple fault) and `last_reset_ms`, `speed_percent` (100 = real time), and `serial`: each enabled COM port's `port` and `device` (the backend's internal name, or `none`), the line settings the guest has programmed when a backend is attached (`baud`, `data_bits`, `parity`, `stop_bits`), and for an `automation` port `pos`, `oldest` (the first position still kept), `last_ms`, `pending` and the lines. In a build with the GDB stub, `gdbstub_port`. With the VNC renderer running, `vnc_port`. `tape`: each enabled tape drive's `drive`, `model`, `bus`, `medium` (the medium type a new tape gets), `file` (or `null`) and `wp`. `network`: each configured card's `card`, `device` (internal name) and `connected` (the cable is plugged in). |
+| `text` | Text-mode screen via the BIOS data area: `mode`, `cols`, `rows`, `cursor` [row, col], and `chars`/`attrs` as one hex string per row (CP437). Fails in graphics modes: `not a text mode`, with the BIOS mode byte as `mode`. A mode is graphics when the BIOS mode byte (0x449) isn't 0–3 or 7, or when an SVGA card's own registers say so, whatever that byte is (Windows' display drivers set the card without the BIOS). `wait text` never matches meanwhile. |
 | `memr <addr> <len> [<view>] [<width>]` | Read up to 65536 bytes of memory, anywhere in the 4 GB address space; `data` is hex. See [Memory views](#memory-views) for `view` and `width`. |
 | `memw <addr> <hex> [<view>] [<width>]` | Write bytes to memory. |
 | `ior <port> <width> [<count>]` | Read `count` (default 1) values of `width` bytes (1, 2 or 4) from `port` upward, as `IN` would; `values` is an array of numbers. |
@@ -112,8 +115,12 @@ startup), `frames` (frames rendered) and `held`.
 | `fpu` | The x87: `fcw`, `fsw` (with TOP), `ftw` (the full tag word, two bits per register), `top`, and `st0`–`st7` as 20 hex digits each (sign and exponent, then the significand), as FSAVE would store them. With MMX, `mm0`–`mm7` as 16 hex digits. Fails without an FPU. |
 | `fdd load <drive> <path>` / `fdd eject <drive>` | Change floppy media (drive 0 = A:). A folder or an archive is mounted as a FAT12 disk of the drive's type, built in memory; `wp://` before the path write-protects it. What doesn't fit is left out, and the reply's `left_out` lists why: `space` (out of space, or a file of 4 GB or more), `root` (the root directory is full), `read` (files or folders could not be read; files that fail partway through are kept, reading as zeros past the failure). |
 | `cd load <drive> <path>` / `cd eject <drive>` | Change CD-ROM media. A folder or an archive is mounted as a virtual ISO. |
+| `tape load <drive> <path>` / `tape eject <drive>` | Change tape media (SIMH `.tap` images) in tape drive `<drive>` (0 to 3), on any bus. `wp://` before the path write-protects it. A path that doesn't exist gets a new blank tape for the drive's medium type, as the menu's "New image" makes. Reply has `wp` and `created`. See [Tape drives](#tape-drives). |
 | `rdisk load <drive> <path>` / `rdisk eject <drive>` | Change removable disk media. A folder or an archive is mounted as a FAT12, FAT16 or FAT32 disk, on the drive's default medium or the smallest one it fits; `wp://` before the path write-protects it. If no medium holds everything, the largest one gets what fits, and the reply has `left_out` as for `fdd load`. |
 | `mo load <drive> <path>` / `mo eject <drive>` | Change magneto-optical media. A folder or an archive is mounted as a FAT disk without a partition table, in the medium's sector size, on the drive's default medium or the smallest one it fits; MiniDiscs can't take one. `wp://` and `left_out` are as for `rdisk load`. |
+| `hdd attach <disk> <bus>:<id> <sectors>,<heads>,<cylinders>[,<sound>] <path>` / `hdd detach <disk>` | Put a SCSI hard disk into the running machine, or take one out. `<disk>` is its number as in `86box.cfg`, from 1 (`hdd_01_...`). Reply has `disk` and `ms`. See [Hard disks](#hard-disks). |
+| `net connect <card> [on\|off]` | Plug or pull the network cable of card `<card>` (0 = `net_01_card`), as the network menu's "Connected" does; with no argument, a query. Reply has `card` and `connected`. See [Network cable](#network-cable). |
+| `pccard insert <a\|b> <card> [<mac>]` / `pccard remove <a\|b>` | Put a PC Card into a socket, or take it out, while the machine runs. `<card>` is its internal name (`3c589d`, `te100pc16`, `apa1460`), `<mac>` a network card's three bytes as `86box.cfg` has them (`12:34:56`). Reply has `socket`, `card` (what was asked for, `none` for `remove`) and `ms`. See [PC Cards](#pc-cards). |
 | `usb ports` | The USB ports, as `ports`: each one's `port` label (`1`, `2`... on the controllers, `1.2` on a hub), `state` (`empty`, `flash`, `device` or `off`), and for a flash drive its `image`, `wp` and `online` (the host can reach it), for any other device its `device` name. |
 | `usb plug <port> <path>` / `usb unplug <port>` | Plug a USB flash drive into a port, or pull it out. The path is a raw disk image, or a folder or an archive, which is built as a partitioned FAT disk of the default 256 MB or the smallest of 16 MB to 32 GB it fits; `wp://` and `left_out` are as for `rdisk load`. The drive goes in once the emulation has caught up, as when plugged from the menu: check with `usb ports`. |
 | `media put <name> <bytes>`, then the bytes | Receive a file from the client, for a client on another machine: the line is followed on the connection by exactly `<bytes>` raw bytes, saved as `automation-media/<name>` in the VM directory (created if needed), replacing a file of that name once all of it has arrived. `<name>` must stay in that folder: no `/`, `\` or `:`, and not `.` or `..`; any other name the OS refuses gets its error. Reply has `path`, to use with `fdd load` or `cd load`, and `bytes`. The machine runs on (or stays held) while the bytes arrive. If the name is bad or the file can't be written, the bytes are still read, and the reply is an error with the OS's reason; if `<bytes>` isn't a number, the connection is closed, since what follows can't be told from the next request. See [Media from a client](#media-from-a-client). |
@@ -167,6 +174,171 @@ $ 86Box --automation tcp:7086 --automation-token-file /tmp/86box.token &
 $ (echo "auth $(cat /tmp/86box.token)"; echo status) | socat - TCP:127.0.0.1:7086
 ```
 
+## Front panels
+
+`panel` returns what a drawing of the machine's front panel needs, cheaply
+enough to poll at frame rate (30 Hz or so), held or paused:
+
+```json
+{"ok":true,"ms":1234567,"held":false,"paused":false,"speed_percent":100,
+ "kbd":{"num":true,"caps":false,"scroll":false},
+ "ind":[{"kind":"floppy","index":0,"empty":false,"wp":true,"read":true,"write":false},
+        {"kind":"hdd","index":7,"bus":"ide","empty":false,"wp":false,"read":true,"write":true},
+        {"kind":"network","index":0,"empty":false,"wp":false,"read":true,"write":false}],
+ "serial":[{"port":1,"device":"char_modem","dtr":true,"rts":true,"cts":true,"dsr":true,
+            "dcd":true,"ri":false,"tx":true,"rx":false,"tx_bytes":48211,"rx_bytes":1032}]}
+```
+
+- `ind` has one entry per configured indicator: `cassette`, `cartridge`,
+  `floppy`, `cdrom`, `rdisk`, `mo`, `tape` and `md` drives that are enabled,
+  one `hdd` per bus that has disks (`index` is the bus number, `bus` its
+  name: `mfm`, `xta`, `esdi`, `ide`, `atapi`, `scsi`, `sasi`...), and one
+  `network` per configured network card. `empty` means no medium (for a
+  network card: the cable is unplugged, and then `read` and `write` are
+  always false), `wp` write protected.
+- `read` and `write` say whether the drive was read or written since the
+  last `panel` (for a network card: received or sent). They come from a
+  latch of their own, so polling doesn't steal the status bar's blinks, nor
+  the status bar `panel`'s.
+- `serial` has each enabled COM port, whatever is attached to it: `device`
+  as in `info`, the lines the guest sets (`dtr`, `rts`) and sees (`cts`,
+  `dsr`, `dcd`, `ri`), whether it sent (`tx`) or received (`rx`) anything
+  since the last `panel`, and the bytes it has sent and received since
+  startup.
+- `post` is there when the machine has the POST card (`[Other peripherals]
+  postcard_enabled = 1`): the code it shows and the one before it, as numbers,
+  for example `"post":[78,77]`. One not written since the machine started or
+  was last hard reset is `null`. As on the status bar, a code written again
+  while it is showing isn't a new one, and a card with more than one port
+  (the PCjr's) gives the first one's codes.
+
+- `pccard` is there when the machine has the PC Card controller (`[PCMCIA]
+  controller = 1`), one entry per socket:
+  `{"socket":"a","card":"3c589d","powered":true,"read":false,"write":false}`.
+  `card` is what is in the socket now, `none` also in the pause between two
+  cards; `powered`, whether the guest has given it power. `read` and `write`
+  are a network card's, received and sent since the last `panel`, as above and
+  false while its cable is out; other cards' are always false.
+
+`panel` only reads; like every request it is answered between quanta, so a
+reply takes about a millisecond.
+
+## Tape drives
+
+`tape load <drive> <path>` puts a tape in a drive, as its status bar menu
+does, whichever bus the drive is on (SCSI, ATAPI, floppy-tape or Ditto). It
+fails with `no such tape drive` if `<drive>` is out of range or that drive is
+disabled.
+
+- A path that doesn't exist is a new, blank tape: 86Box creates it, as
+  "New image" in the menu does, for the drive's medium type (`medium` in
+  `info`): a SIMH image holding only its end-of-data marker, or a
+  zero-length file for floppy-tape and Ditto cartridges, which their drives
+  format. The reply has `created: true`. With `wp://` there is nothing to
+  write, so a missing file fails with `no such file`.
+- The guest sees the media change (a unit attention on SCSI and ATAPI) as
+  with the menu, so backup software notices the new tape.
+- `tape eject <drive>` takes it out; the image keeps what was written.
+- `panel` has a `tape` entry per enabled drive; `read` and `write` are the
+  drive's reads and writes, from its own latch.
+
+## Network cable
+
+`net connect <card> off` pulls the cable of a network card and `on` plugs it
+back in, the same as unchecking and checking "Connected" in the card's
+status bar menu: the status bar icon, the menu and `panel` agree whichever
+was used. `<card>` is the card's number from 0 (`net_01_card` is 0), or 4 and
+5 for the network card in PC Card socket A and B, there or on its way in; it
+fails with `no such network card` if that card isn't configured.
+
+- While unplugged, no frames go in either direction, for every card model.
+- Cards that report link state to the guest (PCnet, RTL8139, 3Com
+  EtherLink III, the Intel, VIA, DP83815 and IBM LAN cards, among others)
+  tell it within one network timer tick, as a real PHY would, so the guest
+  driver sees "cable unplugged" and, on `on`, the link come back. Others
+  (NE2000 and the other DP8390 cards, LANCE, Tulip, SMC EPIC) have no link
+  status a guest can read: their frames just stop.
+- Like the other automation media commands, it doesn't save the
+  configuration (the menu does). The state goes into `net_01_link` the next
+  time the configuration is saved for another reason; until then a VM
+  started again comes up as its configuration says, normally plugged in.
+
+## Hard disks
+
+`hdd attach` and `hdd detach` do what a hand on a hot-swap bay does, with hard
+disks on bus `scsi` and no others.
+
+- `attach` wants a disk number that isn't in use and an ID that nothing has, on
+  the bus of a SCSI card (`0:03` as in `hdd_01_scsi_location`). The geometry is
+  `hdd_01_parameters`' first three numbers and `<sound>` a profile as
+  `hdd_01_audio`, `none` without it. The image must exist; it isn't made. The
+  path is the rest of the line; a folder, or a name that starts with a dot, is
+  refused. The bus isn't checked for the card's own ID, which is usually 7.
+- The disk is on its bus when the answer comes. As from a real disk that was
+  just powered, its first command but INQUIRY gets a unit attention (sense 6h,
+  29h "power on, reset or bus device reset occurred"); REQUEST SENSE is told
+  the same.
+- `detach` lets no new command start: from the request on, selecting the disk
+  times out. A command that is under way first ends as it would have, for which
+  it waits up to 500 ms of emulated time (a machine that is held runs on that
+  long); then the image is closed and the ID free. If the command hasn't ended
+  by then, because the guest stopped in the middle of its data, the answer is
+  `busy` and the disk stays as it was.
+- What the guest makes of either is its own affair: nothing on the bus tells it.
+- Errors: `no such hard disk`, `that disk is in use`, `no such bus`, `that id is
+  taken`, `cannot load the image; the log says why`, `not a SCSI disk`, `busy`,
+  and `usage: ...`.
+- Like the media commands, neither saves the configuration: `86box.cfg` keeps
+  what it says of the disk, also when it is saved for another reason, unless the
+  Settings dialog is confirmed. A hard reset keeps what was put in and leaves
+  out what was taken out.
+- The number may be used again, for the same disk or another. What a guest
+  saved in mode page 30h (`nvr/scsi_disk_NN_mode_sense.bin`) goes by the number.
+
+## PC Cards
+
+`pccard insert` and `pccard remove` do what the PC Card status bar menu does,
+on a machine with the PC Card controller (`[PCMCIA] controller = 1`).
+
+- The answer comes at once. The card goes in, or out, within 10 ms of emulated
+  time, with the card detect change that a guest's socket services wait for.
+  With another card in the socket that one comes out first, and the socket is
+  empty for 2 s of emulated time before the new one goes in; `panel` shows
+  `none` until then.
+- Asking for the card that is already there does nothing. With another `<mac>`
+  it goes out and comes back with it, after the same 2 s. Without `<mac>` a
+  card has the address in its section (`#1` for socket A, `#2` for B).
+- A card asked for while another is on its way in takes its place.
+- A socket's network link is `socket_X_net_type` (`none`, `slirp`, `pcap` or,
+  in a build with VDE, `vde`) with `socket_X_net_host`, the `pcap` interface or
+  the VDE switch's directory. Each network card put in the socket joins it. With
+  `vde` both keys may be there for an empty socket. Where VDE is missing `vde`
+  is no link, never SLiRP, and the log says so. A switch that isn't there
+  when a card goes in leaves the socket with no link until 86Box starts again,
+  as for the other network cards.
+- A SCSI card has the drives that `86box.cfg` puts on its socket's bus, each
+  time it goes in (`src/pcmcia/pcmcia.c`).
+- Errors: `no PC Card controller`, `no such socket`, `no such PC Card`, `that
+  card needs an image` (`compactflash`), and `usage: ...`, also for a `<mac>`
+  that isn't three bytes or that is given for a card without one.
+- Like the other media commands, it doesn't save the configuration. A hard
+  reset keeps the cards that were asked for last.
+
+## With the VNC renderer
+
+In a build with `-D VNC=ON`, the VNC renderer (`vid_renderer = vnc`) serves
+the screen to VNC clients. These options set it up from the command line,
+so a supervisor can run several machines without editing their
+configuration:
+
+| Option | Effect |
+|---|---|
+| `--vnc-port <n>` | Listen on TCP port `n` (default 5900). |
+| `--vnc-listen <addr>` | Listen on `addr`: an IPv4 or IPv6 address, `localhost` (both loopbacks) or `any`. The default is `127.0.0.1`. VNC has no encryption and 86Box sets no password, so keep it on loopback and put a proxy that checks who connects (websockify behind your own login, an SSH tunnel) in front of it. |
+| `--vnc-no-pause` | Keep running with no VNC client connected. Without it the machine is paused (`remote` in `reasons_back`) until a client connects, as before. |
+
+If the port can't be bound, 86Box stops with a fatal error.
+
 ## Serial ports
 
 A COM port can be connected to the automation socket instead of a host
@@ -203,9 +375,52 @@ emulated times gives the same bytes at the same positions and `last_ms`.
 
 The backend is only built with `-D AUTOMATION=ON`.
 
+## Cut wires
+
+`serial cut <port> <mask>` does what the switches of an RS-232 breakout box
+do, on a COM port with any backend. Each command replaces the port's mask,
+which is 0 at startup and outlives a hard reset.
+
+- **TD, RD:** what is sent on a cut wire is lost, at the line's pace; it
+  isn't kept for when the wire is joined again. `panel` counts a byte lost on
+  TD as sent and one lost on RD not at all. With TD cut the backend sees no
+  break either.
+- **RTS, DTR:** the backend sees a cut line off, at once, and as the guest
+  has it once it is joined again. `panel` goes on giving them as the guest
+  sets them.
+- **CTS, DSR, DCD, RI:** the guest sees a cut line off. A backend that
+  reports no lines (a named pipe) has none to cut.
+
+A device inside the machine, such as a serial mouse, isn't a backend: the
+command is accepted and does nothing to it.
+
+## Modem calls
+
+`serial hangup <port>` ends a call on a COM port whose backend is the
+emulated modem (`char_modem`), as if the caller had hung up, for a client
+that runs the phone line:
+
+- **Connected:** the TCP connection is closed, the same way as when the
+  caller closes it. The guest's modem behaves as for any lost carrier: after
+  the carrier loss time in its S10 register (1.4 s by default; `ATS10=0` is
+  immediate) DCD drops and the guest gets `NO CARRIER`, and the modem listens
+  on its port again. While a call is up, and during those S10 tenths of a
+  second, the port refuses new callers, like a busy line; straight after,
+  they get through.
+- **Dialling or answering** (the handshake has not finished): the call ends
+  with `NO CARRIER`.
+- **Ringing** (a caller waiting to be answered): the caller is dropped and
+  the rings stop, without a result code, as when a caller gives up.
+- **No call:** `was_connected` is false and nothing changes. A call already
+  losing its carrier counts as none.
+
+`panel` shows the result as the guest sees it: `dcd` false once the modem
+has given up the carrier, `ri` false once the rings have stopped.
+
 ## Media from a client
 
-`fdd load` and `cd load` take a path on the machine running 86Box. A client
+`fdd load`, `cd load`, `tape load` and the other media commands take a path
+on the machine running 86Box. A client
 on another machine sends the image first, then loads it from the path in the
 reply:
 
@@ -228,6 +443,42 @@ With automation on, 86Box writes warnings (such as a media image that can't
 be loaded) to its log and carries on, without the warning dialog it otherwise
 shows. A client with no window couldn't dismiss it, and the machine and the
 socket would be stuck until someone did.
+Other dialogs, such as the question about hardware this build doesn't
+have, are still shown unless 86Box runs [headless](#headless).
+
+## Headless
+
+`--headless` runs a machine with no window and no dialogs, for a supervisor
+that runs machines on a server. It needs `--automation`, which is then the
+only way in.
+
+```
+86Box --headless --automation unix:/run/rr/dos.sock \
+      --vnc-port 5901 --vnc-no-pause -P /vms/dos
+```
+
+- The main window is created but never shown. Unless `QT_QPA_PLATFORM` is
+  set, Qt draws offscreen, so no X server (or Xvfb) is needed.
+- In a build with the VNC renderer, the screen goes out over VNC whatever
+  the configuration says. The configured renderer is kept in the file.
+- No message box is ever shown. Each one is written to the log (and
+  stderr) and answered "no". On top of the [warnings](#warnings) that
+  automation already logs, that covers the question about hardware this
+  build doesn't have: it's answered "no", nothing is changed and 86Box
+  exits. A media image that can't be loaded is logged and the drive left
+  empty, and the machine starts.
+- There is no exit confirmation, and SIGTERM or SIGINT power the machine
+  off as `quit` does (NVR saved, disks flushed) instead of killing it.
+
+Exit codes: 0 after `quit` or a stop signal; 1 for bad options (such as
+`--headless` without `--automation`); 2 if the machine can't start because of
+its configuration (no `86box.cfg` in the VM directory, hardware this build
+doesn't have); 3 if the VM is already running in another process (see
+`--lock-check`); 6 if no ROMs were found; 255 after a fatal error (see
+below).
+
+To list the machines and devices a configuration can name, see
+[`--dump-catalog`](catalog.md).
 
 ## When 86Box stops
 

@@ -634,6 +634,14 @@ pcmcia_socket_card_name(int socket)
 }
 
 int
+pcmcia_socket_powered(int socket)
+{
+    if (!pcic_inst || (socket < 0) || (socket >= PCIC_SOCKETS) || !pcic_inst->sock[socket].card)
+        return 0;
+    return !!(pcic_inst->reg[socket][REG_POWER] & POWER_VCC);
+}
+
+int
 pcmcia_controller_present(void)
 {
     return pcic_inst != NULL;

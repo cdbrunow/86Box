@@ -1,3 +1,5 @@
+#include <stdint.h>
+
 #ifndef _WIN32
 #    define SOCKET int
 #else
@@ -12,6 +14,8 @@ enum net_socket_types {
 
 SOCKET plat_netsocket_create(int type);
 SOCKET plat_netsocket_create_server(int type, unsigned short port);
+/* As above, bound to one IPv4 address (host byte order); 0 is every interface. */
+SOCKET plat_netsocket_create_server_addr(int type, uint32_t addr, unsigned short port);
 void   plat_netsocket_close(SOCKET socket);
 
 SOCKET plat_netsocket_accept(SOCKET socket);

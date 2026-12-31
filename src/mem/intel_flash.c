@@ -82,6 +82,8 @@ struct intel_flash_t {
     uint32_t block_len[BLOCKS_NUM];
 
     char nvr_path[1024];
+
+    pc_timer_t save_timer;
 };
 
 /* The chip as the boot BIOS. */
@@ -93,6 +95,16 @@ typedef struct intel_flash_bios_t {
     uint8_t      *exec[2];
     uint8_t      *exec_h[16];
 } intel_flash_bios_t;
+
+/* The guest changed the contents: the file is saved soon, once for all that is
+   written until then, as an erase and what fills it again come together. */
+static void
+intel_flash_changed(intel_flash_t *dev)
+{
+    dev->dirty = 1;
+    if ((dev->nvr_path[0] != '\0') && !timer_is_enabled(&dev->save_timer))
+        timer_on_auto(&dev->save_timer, FLASH_SAVE_US);
+}
 
 /* The AMI parts have A16 inverted, which the chip sees as an address in the other 64k. */
 static uint32_t
@@ -199,7 +211,7 @@ intel_flash_write(uint32_t addr, uint8_t val, void *priv)
                 for (uint8_t i = 0; i < 6; i++) {
                     if ((i == dev->program_addr) && (addr >= dev->block_start[i]) && (addr <= dev->block_end[i])) {
                         memset(&(dev->array[dev->block_start[i]]), 0xff, dev->block_len[i]);
-                        dev->dirty = 1;
+                        intel_flash_changed(dev);
                     }
                 }
 
@@ -212,7 +224,7 @@ intel_flash_write(uint32_t addr, uint8_t val, void *priv)
         case CMD_PROGRAM_SETUP_ALT:
             if (((addr & dev->bb_mask) != (dev->block_start[6] & dev->bb_mask)) && (addr == dev->program_addr)) {
                 dev->array[addr] = val;
-                dev->dirty = 1;
+                intel_flash_changed(dev);
             }
             dev->command = CMD_READ_STATUS;
             dev->status  = 0x80;
@@ -258,7 +270,7 @@ intel_flash_writew(uint32_t addr, uint16_t val, void *priv)
                     for (uint8_t i = 0; i < 6; i++) {
                         if ((i == dev->program_addr) && (addr >= dev->block_start[i]) && (addr <= dev->block_end[i])) {
                             memset(&(dev->array[dev->block_start[i]]), 0xff, dev->block_len[i]);
-                            dev->dirty = 1;
+                            intel_flash_changed(dev);
                         }
                     }
 
@@ -269,8 +281,10 @@ intel_flash_writew(uint32_t addr, uint16_t val, void *priv)
 
             case CMD_PROGRAM_SETUP:
             case CMD_PROGRAM_SETUP_ALT:
-                if (((addr & dev->bb_mask) != (dev->block_start[6] & dev->bb_mask)) && (addr == dev->program_addr))
+                if (((addr & dev->bb_mask) != (dev->block_start[6] & dev->bb_mask)) && (addr == dev->program_addr)) {
                     *(uint16_t *) (&dev->array[addr]) = val;
+                    intel_flash_changed(dev);
+                }
                 dev->command = CMD_READ_STATUS;
                 dev->status  = 0x80;
                 break;
@@ -409,6 +423,25 @@ intel_flash_file(intel_flash_t *dev, FILE *fp, int write)
         else
             (void) !fread(&(dev->array[dev->block_start[b]]), dev->block_len[b], 1, fp);
     }
+}
+
+static void
+intel_flash_save(intel_flash_t *dev)
+{
+    FILE *fp = nvr_replace_open(dev->nvr_path);
+
+    if (fp != NULL)
+        intel_flash_file(dev, fp, 1);
+    if (nvr_replace_close(dev->nvr_path, fp))
+        dev->dirty = 0;
+}
+
+static void
+intel_flash_save_timer(void *priv)
+{
+    /* If it fails, the chip stays dirty and says so when it is closed. */
+    if (!dump_missing)
+        intel_flash_save((intel_flash_t *) priv);
 }
 
 intel_flash_t *
@@ -591,6 +624,8 @@ intel_flash_create(const device_t *model, const flash_cfg_t *cfg)
 
     intel_flash_reset(dev);
 
+    timer_add(&dev->save_timer, intel_flash_save_timer, dev, 0);
+
     if (cfg->nvr_name != NULL) {
         if (strlen(cfg->nvr_name) == 0)
             fatal("Attempting to open the Flash file for reading with an empty invalid name\n");
@@ -612,15 +647,11 @@ intel_flash_create(const device_t *model, const flash_cfg_t *cfg)
 void
 intel_flash_destroy(intel_flash_t *dev)
 {
-    FILE *fp;
+    timer_stop(&dev->save_timer);
 
-    if (dev->dirty && (dev->nvr_path[0] != '\0')) {
-        fp = nvr_fopen(dev->nvr_path, "wb");
-        if (fp != NULL) {
-            if (!dump_missing)
-                intel_flash_file(dev, fp, 1);
-            fclose(fp);
-        } else if (!dump_missing)
+    if (dev->dirty && (dev->nvr_path[0] != '\0') && !dump_missing) {
+        intel_flash_save(dev);
+        if (dev->dirty)
             warning("Unable to open %s for writing, please make sure your NVR folder is writable\n", dev->nvr_path);
     }
 

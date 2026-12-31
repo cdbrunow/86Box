@@ -45,6 +45,7 @@
 #endif
 
 #define HAVE_STDARG_H
+#define PCLOG_IMPLEMENTATION
 #include <86box/86box.h>
 #include <86box/config.h>
 #include <86box/mem.h>
@@ -76,6 +77,7 @@
 #include <86box/pcmcia.h>
 #include <86box/lpt.h>
 #include <86box/serial.h>
+#include <86box/mca_serial.h>
 #include <86box/keyboard.h>
 #include <86box/mouse.h>
 #include <86box/gameport.h>
@@ -109,13 +111,19 @@
 #include <86box/gdbstub.h>
 #include <86box/debugger.h>
 #include <86box/automation.h>
+#include <86box/vmlock.h>
+#include <86box/catalog.h>
+#include <86box/renderdefs.h>
+#ifdef USE_VNC
+#    include <86box/vnc.h>
+#endif
 #include <86box/pc_block.h>
 #ifdef USE_AUTOMATION
 #    define AUTOMATION_ACTIVE (automation_path[0] != '\0')
 #else
 #    define AUTOMATION_ACTIVE 0
 #endif
-#include <86box/machine_status.h>
+#include <86box/indicator.h>
 #include <86box/acpi.h>
 #include <86box/nv/vid_nv_rivatimer.h>
 #include <86box/vfio.h>
@@ -135,10 +143,13 @@ int tracing_on = 0;
 /* Commandline options. */
 int dump_on_exit        = 0; /* (O) dump regs on exit */
 int start_in_fullscreen = 0; /* (O) start in fullscreen */
+int start_fast_forward  = 0; /* (O) start in fast forward mode */
+int start_paused        = 0; /* (O) start paused */
 #ifdef _WIN32
 int force_debug = 0; /* (O) force debug output */
 #endif
 int settings_only     = 0; /* (O) show only the settings dialog */
+int headless          = 0; /* (O) no window and no dialogs; needs automation */
 int confirm_exit_cmdl = 1; /* (O) do not ask for confirmation on quit if set to 0 */
 #ifdef _WIN32
 uint64_t unique_id   = 0;
@@ -165,6 +176,7 @@ int      auto_dialog_paused                     = 0;
 int      window_remember;
 int      vid_resize;                                              /* (C) allow resizing */
 int      invert_display                         = 0;              /* (C) invert the display */
+int      disable_doubling                       = 0;              /* (C) disable pixel and line doubling */
 int      suppress_overscan                      = 0;              /* (C) suppress overscans */
 int      lang_id                                = 0;              /* (G) language id */
 int      scale                                  = 0;              /* (C) screen scale factor */
@@ -194,7 +206,6 @@ int      isarom_type[ISAROM_MAX]                = { 0, 0, 0, 0 }; /* (C) enable 
 int      isartc_type                            = 0;              /* (C) enable ISA RTC card */
 int      gfxcard[GFXCARD_MAX]                   = { 0, 0 };       /* (C) graphics/video card */
 int      show_second_monitors                   = 1;              /* (C) show non-primary monitors */
-int      sound_is_float                         = 1;              /* (C) sound uses FP values */
 char     sound_input_dev_name[512]              = { 0 };          /* (C) name of sound input device  */
 int      sound_input_enabled                    = 0;              /* (C) enable sound input  */
 int      sound_sample_rate                      = FREQ_48000;     /* (C) sound output sample rate */
@@ -219,7 +230,6 @@ int      confirm_reset                          = 1;              /* (G) enable 
 int      confirm_exit                           = 1;              /* (G) enable exit confirmation */
 int      confirm_save                           = 1;              /* (G) enable save confirmation */
 int      chd_precache_level                     = 0;              /* (G) CHD precache level */
-int      fast_forward_new_machines              = 0;              /* (G) New machines start in fast forward */
 int      pit_mode                               = -1;             /* (C) force setting PIT mode */
 int      fm_driver                              = 0;              /* (C) select FM sound driver */
 int      open_dir_usr_path                      = 0;              /* (G) default file open dialog directory
@@ -230,7 +240,6 @@ int      do_auto_pause                          = 0;              /* (G) Auto-pa
                                                                          loss */
 int      do_auto_dialog_pause                   = 0;              /* (G) Auto-pause the emulator on dialog boxes */
 int      force_constant_mouse                   = 0;              /* (C) Force constant updating of the mouse */
-int      fast_forward_on_start                  = 0;              /* (C) Start the machine in fast forward */
 int      pause_on_sleep                         = 1;              /* (C) Pause the emulator while the guest
                                                                          is in an ACPI sleeping state */
 int      hook_enabled                           = 1;              /* (C) Keyboard hook is enabled */
@@ -812,8 +821,20 @@ pc_show_usage(void)
             "\t\t\t\t  (generated MACs, floppy weak bits) from seed 'n'\n"
             "--automation-token-file path\t- TCP: write the access token to 'path'\n"
             "--automation-allow-remote\t- TCP: allow a non-loopback listen address\n"
+            "--headless\t\t\t- no window and no dialogs (needs --automation); messages\n"
+            "\t\t\t\t   go to the log, and the VNC renderer is used if built in\n"
             "--automation-insecure\t\t- TCP: accept clients without a token (any local process,\n"
             "\t\t\t\t  or with --automation-allow-remote anyone, controls the machine)\n"
+#endif
+            "--dump-catalog\t\t- print the machines, CPUs and devices as JSON, and exit\n"
+            "--fast-forward\t\t- start with fast forward enabled\n"
+            "--lock-check\t\t\t- print whether the VM is running elsewhere (exit 0: free, 3: running)\n"
+            "--paused\t\t\t- start with the machine paused\n"
+#ifdef USE_VNC
+            "--vnc-port n\t\t\t- VNC renderer: listen on TCP port n (default 5900)\n"
+            "--vnc-listen addr\t\t- VNC renderer: listen on addr (default 127.0.0.1;\n"
+            "\t\t\t\t   localhost, an IPv6 address, or any)\n"
+            "--vnc-no-pause\t\t\t- VNC renderer: keep running with no client connected\n"
 #endif
             "-A or --assetpath path\t\t- set 'path' to be asset path\n"
 #ifdef SHOW_EXTRA_PARAMS
@@ -914,6 +935,8 @@ pc_init(int argc, char *argv[])
     int              c;
     int              lvmp = 0;
     int lang_init = 0;
+    int lock_check = 0;
+    int dump_catalog = 0;
 
     /* Grab the executable's full path. */
     plat_get_exe_name(exe_path, sizeof(exe_path) - 1);
@@ -1026,7 +1049,32 @@ usage:
             automation_allow_remote = 1;
         } else if (!strcasecmp(argv[c], "--automation-insecure")) {
             automation_insecure = 1;
+        } else if (!strcasecmp(argv[c], "--headless")) {
+            headless          = 1;
+            confirm_exit_cmdl = 0;
 #endif
+#ifdef USE_VNC
+        } else if (!strcasecmp(argv[c], "--vnc-port")) {
+            if ((c + 1) == argc)
+                goto usage;
+            vnc_port = atoi(argv[++c]);
+            if ((vnc_port <= 0) || (vnc_port > 65535))
+                goto usage;
+        } else if (!strcasecmp(argv[c], "--vnc-listen")) {
+            if ((c + 1) == argc)
+                goto usage;
+            snprintf(vnc_listen, sizeof(vnc_listen), "%s", argv[++c]);
+        } else if (!strcasecmp(argv[c], "--vnc-no-pause")) {
+            vnc_no_pause = 1;
+#endif
+        } else if (!strcasecmp(argv[c], "--lock-check")) {
+            lock_check = 1;
+        } else if (!strcasecmp(argv[c], "--dump-catalog")) {
+            dump_catalog = 1;
+        } else if (!strcasecmp(argv[c], "--fast-forward")) {
+            start_fast_forward = 1;
+        } else if (!strcasecmp(argv[c], "--paused")) {
+            start_paused = 1;
         } else if (!strcasecmp(argv[c], "--fullscreen") || !strcasecmp(argv[c], "-F")) {
             start_in_fullscreen = 1;
         } else if (!strcasecmp(argv[c], "--logfile") || !strcasecmp(argv[c], "-L")) {
@@ -1199,6 +1247,12 @@ usage:
     if (c != argc)
         goto usage;
 
+    /* Without a window or dialogs, the automation socket is the only way in. */
+    if (headless && !AUTOMATION_ACTIVE) {
+        fprintf(stderr, "--headless needs --automation\n");
+        exit(1);
+    }
+
     path_slash(usr_path);
     path_slash(rom_path);
     path_slash(asset_path);
@@ -1273,6 +1327,22 @@ usage:
 
     /* At this point, we can safely create the full path name. */
     path_append_filename(cfg_path, usr_path, p);
+
+    /* --lock-check: say whether another process runs this VM, and stop. */
+    if (lock_check) {
+        long pid;
+        switch (vm_lock_check(usr_path, &pid)) {
+            case VM_LOCK_OK:
+                printf("free\n");
+                exit(0);
+            case VM_LOCK_BUSY:
+                printf("running pid=%ld\n", pid);
+                exit(VM_LOCK_EXIT_BUSY);
+            default:
+                printf("error\n");
+                exit(1);
+        }
+    }
 
     /*
      * Without --vmpath, the VM-local ROM and asset paths
@@ -1383,6 +1453,14 @@ usage:
         path_slash(rom_path);
     if (asset_path[0] != '\0')
         path_slash(asset_path);
+
+    /* --dump-catalog: the ROM paths are all a catalog needs. */
+    if (dump_catalog) {
+        /* Keep stdout for the JSON. */
+        if (log_path[0] == '\0')
+            stdlog = stderr;
+        exit(catalog_dump(stdout) ? 1 : 0);
+    }
 
     /* Build the global configuration file path. */
     if (global == NULL) {
@@ -1498,6 +1576,45 @@ usage:
             pclog("# Asset path: %s\n", cur_asset_path->path);
         }
 
+        /* Set before the CPU thread exists, so they apply from the first quantum;
+           the frontends pick the state up from runctl when the thread starts. */
+        if (start_fast_forward)
+            runctl_set_mode(RUN_MODE_FAST);
+        if (start_paused)
+            runctl_pause(RUN_PAUSE_USER);
+
+        /*
+         * Only one process may run a VM: two would write the same disk
+         * images. Taken before the configuration is read, since loading
+         * it may save it again, and before any image is opened.
+         */
+#ifdef USE_AUTOMATION
+        const char *lock_automation = automation_path;
+#else
+        const char *lock_automation = NULL;
+#endif
+        switch (vm_lock_acquire(usr_path, lock_automation)) {
+            case VM_LOCK_OK:
+                break;
+            case VM_LOCK_BUSY:
+                fprintf(stderr, "VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
+                if (log_path[0] != '\0')
+                    always_log("VM is already running (see %s%s)\n", usr_path, VM_LOCK_FILE);
+                exit(VM_LOCK_EXIT_BUSY);
+            default:
+                /* Read-only VM folders and the like: run, as before. */
+                always_log("Could not create %s%s; running without the VM lock\n", usr_path, VM_LOCK_FILE);
+                break;
+        }
+
+        /* Headless, there is nobody to make up a machine for: a missing
+           configuration is an error, not a new default machine. */
+        if (headless && !plat_file_check(cfg_path)) {
+            fprintf(stderr, "No configuration file at %s\n", cfg_path);
+            always_log("No configuration file at %s\n", cfg_path);
+            exit(2);
+        }
+
         /*
          * We are about to read the configuration file, which MAY
          * put data into global variables (the hard- and floppy
@@ -1530,6 +1647,13 @@ usage:
          */
         if (!config_load())
             return 0;
+
+#ifdef USE_VNC
+        /* Headless, the screen goes out over VNC. Not saved: config.c keeps
+           the configured renderer while headless. */
+        if (headless)
+            vid_api = RENDERER_VNC;
+#endif
 
         /*
            Clear the CMOS and/or BIOS flash file, if we were started with
@@ -1760,7 +1884,7 @@ pc_init_modules(void)
 
     video_reset_close();
 
-    machine_status_init();
+    indicator_init();
 
     serial_set_next_inst(0);
 
@@ -1927,7 +2051,7 @@ pc_reset_hard_close(void)
 
     scsi_disk_close();
 
-    closeal();
+    sound_output_close();
 
     video_reset_close();
 
@@ -2009,6 +2133,9 @@ pc_reset_hard_init(void)
     /* note: PLIP LPT side has to be initialized before the network side */
     lpt_standalone_init();
     lpt_devices_init();
+
+    /* IBM's Micro Channel serial cards have the COM ports after the machine's own. */
+    mca_serial_cards_init();
 
     /* Reset the UARTs first. SLIP COM hardware needs its UART before the
        network side, while char API modem backends attach after network cards

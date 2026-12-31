@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-23 11:20+0000\n"
+"PO-Revision-Date: 2026-12-01 11:20+0000\n"
 "Last-Translator: toshineon <pettersson.mk11@gmail.com>\n"
 "Language-Team: Swedish <https://weblate.86box.net/projects/86box/86box/sv/>\n"
 "Language: sv-SE\n"
@@ -204,6 +204,9 @@ msgstr "Överskanning"
 msgid "Change contrast for monochrome display"
 msgstr "Ändra kontrast för monokroma skärmar"
 
+msgid "Disable pixel and line doubling"
+msgstr "Avaktivera pixel- och linjefördubbling"
+
 msgid "&Media"
 msgstr "&Media"
 
@@ -274,19 +277,19 @@ msgid "&MT-32 Reset"
 msgstr "&MT-32 Återställ"
 
 msgid "All &notes off"
-msgstr ""
+msgstr "Alla &anteckningar av"
 
 msgid "Show MIDI &LCD"
-msgstr ""
+msgstr "Visa &LCD för MIDI"
 
 msgid "MIDI LCD"
-msgstr ""
+msgstr "MIDI-LCD"
 
 msgid "Always on &top"
-msgstr ""
+msgstr "Alltid &överst"
 
 msgid "&Close"
-msgstr ""
+msgstr "&Stäng"
 
 msgid "Begin trace"
 msgstr "Börja spårning"
@@ -355,10 +358,10 @@ msgid "New Image"
 msgstr "Ny avbildning"
 
 msgid "Removable disk type:"
-msgstr ""
+msgstr "Flyttbar disktyp:"
 
 msgid "MO type:"
-msgstr ""
+msgstr "MO-typ:"
 
 msgid "Settings"
 msgstr "Inställningar"
@@ -453,18 +456,12 @@ msgstr "%1 MHz"
 msgid "FPU:"
 msgstr "Flyttalsprocessor:"
 
-msgid "Memory-mapped floating-point coprocessor at C0000000h. Compatible programs can use it alongside or in place of a 387."
-msgstr ""
+msgid "Weitek WTL 3167/4167 coprocessor"
+msgstr "Weitek WTL 3167/4167 flyttalsprocessor"
 
-msgid "Weitek WTL 3167 coprocessor"
+msgid "Memory-mapped floating-point coprocessor at C0000000h for compatible 386/486 software."
 msgstr ""
-
-msgid "Memory-mapped floating-point coprocessor at C0000000h for compatible 486 software."
-msgstr ""
-"Minneskartlagd flyttalsprocessor på C0000000h för kompatibel 486-mjukvara."
-
-msgid "Weitek WTL 4167 coprocessor"
-msgstr "Weitek WTL 4167 flyttalsprocessor"
+"Minneskartlagd flyttalsprocessor på C0000000h för kompatibel 386/486-mjukvara."
 
 msgid "Internal"
 msgstr "Integrerad"
@@ -529,23 +526,8 @@ msgstr "Dynamisk omkompilator är aktiv"
 msgid "Dynamic recompiler is inactive"
 msgstr "Dynamisk omkompilator är inaktiv"
 
-msgid "Accurate FPU environment on the dynamic recompiler"
-msgstr "Exakt flyttalsprocessor-miljö på dynamisk omkompilator"
-
-msgid "Block linking on the dynamic recompiler"
-msgstr "Blocklänkning i dynamisk omkompilator"
-
 msgid "Debug registers on 486 and later processors"
 msgstr "Felsökningsregister på 486 och senare processorer"
-
-msgid "CPU frame size"
-msgstr "Ramstorlek för processor"
-
-msgid "Larger frames (less smooth)"
-msgstr "Större ramar (mindre smidigt)"
-
-msgid "Smaller frames (smoother)"
-msgstr "Mindre ramar (smidigare)"
 
 msgid "Video:"
 msgstr "Bildskärmskort:"
@@ -1114,9 +1096,6 @@ msgstr "Andra flyttbara enheter"
 msgid "Other peripherals"
 msgstr "Andra tillbehör"
 
-msgid "empty"
-msgstr "tom"
-
 msgid "CompactFlash: %1 (write-protected)"
 msgstr "CompactFlash: %1 (skrivskyddad)"
 
@@ -1516,6 +1495,51 @@ msgstr "Avbildning kunde inte skapas"
 msgid "%1 Device Configuration"
 msgstr "%1 Enhetskonfiguration"
 
+msgid "Advanced"
+msgstr "Advancerad"
+
+msgid "Compatibility"
+msgstr "Kompatibilitet"
+
+msgid "Floppy port switching (SW3-1)"
+msgstr "Diskettportsväxling (SW3-1)"
+
+msgid "Automatic port exchange"
+msgstr "Automatiskt portbyte"
+
+msgid "Fixed port range"
+msgstr "Bestämt portspann"
+
+msgid "Floppy density preference (SW3-2)"
+msgstr "Preferens för diskettdensitet (SW3-2)"
+
+msgid "From configured drives"
+msgstr "Från inställda enheter"
+
+msgid "1 MB (2HD)"
+msgstr "1 MB (2HD)"
+
+msgid "640 KB (2DD)"
+msgstr "640 KB (2DD)"
+
+msgid "Raise IRQ 2 on every vertical retrace"
+msgstr "Öka IRQ 2 vid varje vertikal återgång"
+
+msgid "Skip BIOS timer checks (CPU upgrades)"
+msgstr "Hoppa över timerkontroller för BIOS (processoruppgraderingar)"
+
+msgid "Override CPU type in BDA (0480h)"
+msgstr ""
+
+msgid "Graphics GDC clock (SW2-8)"
+msgstr ""
+
+msgid "2.5 MHz"
+msgstr "2.5 MHz"
+
+msgid "5 MHz"
+msgstr "5 MHz"
+
 msgid "Monitor in sleep mode"
 msgstr "Skärm i viloläge"
 
@@ -1904,10 +1928,10 @@ msgid "Power &off"
 msgstr "Stäng &av"
 
 msgid "Suspen&d"
-msgstr ""
+msgstr "Viloläg&e"
 
 msgid "Suspend"
-msgstr ""
+msgstr "Viloläge"
 
 msgid "Powering off the emulated machine may cause data loss. Are you sure you want to continue?"
 msgstr ""
@@ -2176,9 +2200,6 @@ msgstr "PIT-läge:"
 
 msgid "Auto"
 msgstr "Automatisk"
-
-msgid "Slow"
-msgstr "Långsam"
 
 msgid "Fast"
 msgstr "Snabb"
@@ -3338,11 +3359,9 @@ msgstr "M&ata ut %1"
 msgid "&Unmute"
 msgstr "&Avtysta"
 
-msgid "Softfloat FPU"
+#, fuzzy
+msgid "Exact 80-bit FPU arithmetic (SoftFloat)"
 msgstr "Softfloat flyttalsprocessor"
-
-msgid "High performance impact"
-msgstr "Hög påverkan på prestanda"
 
 msgid "[Generic] RAM Disk (max. speed)"
 msgstr "[Allmän] RAM-disk (max hastighet)"
@@ -3748,9 +3767,6 @@ msgstr "Mörk"
 msgid "Style:"
 msgstr "Stil:"
 
-msgid "Windows 11"
-msgstr "Windows 11"
-
 msgid "Windows Native"
 msgstr "Windows inbyggd"
 
@@ -3771,20 +3787,6 @@ msgstr "&Tillåt omkompilering"
 
 msgid "&Fast forward"
 msgstr "&Spola fram"
-
-msgid "Fast forward at startup"
-msgstr "Snabbspola vid start"
-
-msgid "Start new machines in fast forward"
-msgstr "Starta nya maskiner i snabbspolning"
-
-msgid "Only affects machines created from now on. Each machine can be changed in its settings, under Machine > Performance."
-msgstr ""
-"Påverkar endast maskiner som skapas från och med nu. Varje maskin kan ändras "
-"i sina inställningar, under Maskin > Prestanda."
-
-msgid "Fast forward at &startup"
-msgstr "Snabbspola vid &start"
 
 msgid "Fast forward"
 msgstr "Spola fram"
@@ -4446,13 +4448,13 @@ msgstr ""
 "instruktionsgräns."
 
 msgid "Pause the processor before side-effecting memory access."
-msgstr ""
+msgstr "Pausa processorn innan biverkande minnesåtkomst."
 
 msgid "Write exceeds 4096 bytes or wraps the address space."
-msgstr ""
+msgstr "Skrivning överskrider 4096 byte eller omsluter adressrymden."
 
 msgid "Pause the processor before writing memory."
-msgstr ""
+msgstr "Pausa processorn innan skrivningar till minne."
 
 msgid "Issued %1 of %2 byte writes; devices may ignore writes. Untranslated addresses are skipped."
 msgstr ""
@@ -4811,4 +4813,34 @@ msgid "board"
 msgstr ""
 
 msgid "now in port %1"
+msgstr ""
+
+msgid "Accurate"
+msgstr ""
+
+msgid "Accuracy"
+msgstr ""
+
+msgid "These settings are only needed by software that depends on very specific hardware behavior. They can greatly reduce performance."
+msgstr ""
+
+msgid "Track FPU instruction and data pointers"
+msgstr ""
+
+msgid "How the emulated programmable interval timer (PIT) works.\nSome software reads its counters for precise timing.\n\nAuto: Chooses the recommended mode for the selected machine.\nAccurate: Advances the counters on every tick like the real chip, but is slower.\nFast: Only updates the counters on demand, which may break timing-sensitive software."
+msgstr ""
+
+msgid "Translates guest code into host code in blocks instead of interpreting it one instruction at a time. Much faster, and required by the fastest processors."
+msgstr ""
+
+msgid "Runs these processors on the faster interpreter used for the 486 instead of their own, more accurate one. Has no effect while the dynamic recompiler is on."
+msgstr ""
+
+msgid "Emulates the FPU's 80-bit arithmetic, rounding and exceptions exactly, instead of the faster but less precise 64-bit approximation."
+msgstr ""
+
+msgid "Keeps the FPU's last instruction and operand pointers, as saved by FNSTENV and FNSAVE, up to date in recompiled code. Some FPU exception handlers and diagnostics need them."
+msgstr ""
+
+msgid "Makes breakpoints set in the debug registers (DR0 to DR7) trigger on 486 and later processors. Only needed by debuggers and software that relies on them."
 msgstr ""

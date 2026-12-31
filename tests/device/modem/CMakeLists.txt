@@ -31,6 +31,12 @@ if(BUILD_TESTING)
     add_modem_test(modem_flow_tests modem_flow_test.cpp
         ../../../src/device/modem/modem_flow.c
     )
+    add_modem_test(modem_dial_allow_tests modem_dial_allow_test.cpp
+        ../../../src/device/modem/modem_dial_allow.c
+    )
+    add_modem_test(modem_dial_number_tests modem_dial_number_test.cpp
+        ../../../src/device/modem/modem_dial_number.c
+    )
 
     add_executable(modem_eap_tests
         modem_eap_test.cpp
@@ -258,4 +264,18 @@ if(BUILD_TESTING)
         endif()
         gtest_discover_tests(${target} TEST_PREFIX "${ring_count}.")
     endforeach()
+
+    add_executable(modem_sound_recordings_tests modem_sound_recordings_test.cpp
+        ../../../src/device/modem/modem_sound.c
+        ../../../src/sound/sound_util.c
+    )
+    target_include_directories(modem_sound_recordings_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    target_link_libraries(modem_sound_recordings_tests PRIVATE GTest::gtest_main)
+    if(NOT MSVC)
+        target_link_libraries(modem_sound_recordings_tests PRIVATE m)
+    endif()
+    gtest_discover_tests(modem_sound_recordings_tests)
 endif()

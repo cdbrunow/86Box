@@ -82,6 +82,8 @@
 #include <86box/modem/modem_profile.h>
 #include <86box/modem/modem_pnp.h>
 #include <86box/modem/modem_flow.h>
+#include <86box/modem/modem_dial_allow.h>
+#include <86box/modem/modem_dial_number.h>
 #include <86box/modem/modem_debug.h>
 
 /* Keep the COM-device entry points distinct from the network modem. */
@@ -342,6 +344,7 @@ modem_connection_type_name(int type)
 
 typedef struct modem_t {
     void        *log;
+    void        *sound_source;
     modem_profile_t profile;
     uint8_t      mac[6];
     char_port_t *char_port;
@@ -435,6 +438,11 @@ typedef struct modem_t {
     int doresponse;
     int cmdpause;
     int listen_port;
+    /* IPv4 address the listening socket binds to (host byte order, 0 for
+       every interface); listen_addr_bad means the key held no address, so
+       the modem doesn't listen at all. */
+    uint32_t listen_addr;
+    bool     listen_addr_bad;
     int ringtimer;
 
     SOCKET serversocket;
@@ -453,6 +461,9 @@ typedef struct modem_t {
 
     modem_phonebook_entry_t entries[MODEM_PHONEBOOK_SIZE];
     uint32_t                entries_num;
+
+    /* The only targets ATD may reach, when the dial_allow key is set. */
+    modem_dial_allow_t dial_allow;
 
     netcard_t *card;
 
@@ -818,7 +829,7 @@ modem_voice_capture_set(modem_t *modem, bool enabled)
     modem->voice_capture_started = enabled;
     if (enabled) {
         sound_in_start_input();
-        int rate = al_capture_get_rate();
+        int rate = sound_backend_input_get_rate();
         if (rate <= 0)
             rate = SOUND_FREQ;
         voice_resampler_init(&modem->voice_capture_resample,
@@ -2159,8 +2170,12 @@ modem_idle_impl(modem_t *modem)
     modem->tcpIpConnInProgress = false;
     modem_update_flow(modem);
 
-    if (modem->listen_port) {
-        modem->serversocket = plat_netsocket_create_server(NET_SOCKET_TCP, modem->listen_port);
+    if (modem->listen_port && modem->listen_addr_bad) {
+        modem_log(modem->log, "Not listening on port %d: listen_addr is not an IPv4 address\n",
+                  modem->listen_port);
+    } else if (modem->listen_port) {
+        modem->serversocket = plat_netsocket_create_server_addr(NET_SOCKET_TCP, modem->listen_addr,
+                                                                modem->listen_port);
         if (modem->serversocket == (SOCKET) -1) {
             modem_log(modem->log, "Failed to set up server on port %d\n", modem->listen_port);
         }
@@ -2187,6 +2202,36 @@ modem_carrier_lost(modem_t *modem, const char *reason)
         modem_enter_idle_state(modem);
         modem_send_res(modem, ResNOCARRIER);
     }
+}
+
+int
+char_modem_hangup(void *priv)
+{
+    modem_t *modem = (modem_t *) priv;
+
+    if (modem->connected) {
+        /* Already losing the carrier: the call is as good as over. */
+        if (modem->carrier_loss_ms)
+            return 0;
+        /* As when the remote end closes the connection: DCD and
+           NO CARRIER follow after S10, and the modem listens again. */
+        modem_carrier_lost(modem, "remote end hung up (from outside)");
+        return 1;
+    }
+    if (modem->call_progress_active || modem->tcpIpConnInProgress) {
+        /* Dialling or answering: the handshake never completes. */
+        modem->end_reason = "remote end hung up during the handshake (from outside)";
+        modem_enter_idle_state(modem);
+        modem_send_res(modem, ResNOCARRIER);
+        return 1;
+    }
+    if (modem->ringing || modem->cid_pending) {
+        /* A caller who gives up while it rings: the rings just stop. */
+        modem->end_reason = "caller hung up while ringing (from outside)";
+        modem_enter_idle_state(modem);
+        return 1;
+    }
+    return 0;
 }
 
 static void
@@ -2536,6 +2581,14 @@ modem_dial(modem_t *modem, const char *str)
     }
     if (!strcmp(str, "0.0.0.0") || !strcmp(str, "0000")
         || !strcmp(str, "000000000000")) {
+        if (!modem_dial_allow_local_ip(&modem->dial_allow)) {
+            /* dial_allow is set: the built-in virtual ISP is never on the list. */
+            modem_log(modem->log, "Dialling %s refused: not in dial_allow\n", str);
+            modem->numberinprogress[0] = 0;
+            modem_send_res(modem, ResNOCARRIER);
+            modem_enter_idle_state(modem);
+            return;
+        }
         modem_log(modem->log, "Entering local IP mode (type=%s (%d))\n",
               modem_connection_type_name(modem->connection_type), modem->connection_type);
         modem->numberinprogress[0] = 0;
@@ -2558,6 +2611,8 @@ modem_dial(modem_t *modem, const char *str)
                           modem_dial_sound_arg(modem) | MODEM_SOUND_DIAL_CONNECT_AFTER);
     } else {
         char buf[NUMBER_BUFFER_SIZE] = "";
+        /* Decided now: str may be numberinprogress, which is cleared below. */
+        const bool allowed = modem_dial_allow_permits(&modem->dial_allow, str);
         strncpy(buf, str, sizeof(buf) - 1);
         strncpy(modem->lastnumber, str, sizeof(modem->lastnumber) - 1);
         modem_log(modem->log, "Connecting to %s...\n", buf);
@@ -2582,6 +2637,14 @@ modem_dial(modem_t *modem, const char *str)
                                     + modem_sound_handshake_for(modem->sound, modem->dte_baudrate);
         modem_sound_event(modem->sound, MODEM_SOUND_DIAL, sound_number,
                   modem_dial_sound_arg(modem));
+        if (!allowed) {
+            /* Refused before any socket or name lookup, as a failed connect. */
+            modem_log(modem->log, "Dialling %s refused: not in dial_allow\n", modem->lastnumber);
+            modem_send_res(modem, ResNOCARRIER);
+            modem_enter_idle_state(modem);
+            modem_sound_event(modem->sound, MODEM_SOUND_BUSY, NULL, 0);
+            return;
+        }
         modem->clientsocket        = plat_netsocket_create(NET_SOCKET_TCP);
         if (modem->clientsocket == -1) {
             modem_log(modem->log, "Failed to create client socket\n");
@@ -3505,33 +3568,17 @@ modem_do_command(modem_t *modem, int repeat)
                     char dial_sound_number[NUMBER_BUFFER_SIZE];
                     snprintf(dial_sound_number, sizeof(dial_sound_number), "%s", foundstr);
                     mappedaddr = modem_get_address_from_phonebook(modem, foundstr);
-                    {
+                    if (!mappedaddr && modem_dial_number_is_phone(foundstr)) {
                         /* Dial modifiers in a telephone number are not part of the target. */
-                        bool phone_chars = true;
-                        bool has_digit = false;
-
-                        for (const char *p = foundstr; *p; p++) {
-                            if (!strchr("0123456789 +*#,TtPpWw@!()-", *p)) {
-                                phone_chars = false;
-                                break;
-                            }
-                            if (*p >= '0' && *p <= '9')
-                                has_digit = true;
-                        }
-                        if (!mappedaddr && phone_chars && has_digit) {
-                            char *r = foundstr;
-                            char *w = foundstr;
-
-                            for (; *r; r++) {
-                                if (*r != 'T' && *r != 't' && *r != 'P' && *r != 'p'
-                                    && *r != 'W' && *r != 'w')
-                                    *w++ = *r;
-                            }
-                            *w = '\0';
-                        }
+                        modem_dial_number_remove(foundstr, MODEM_DIAL_NUMBER_MODIFIERS);
+                        /* Nor, as on a Hayes modem, is the punctuation of a written number:
+                           555-0142 and (555) 0142 find the entry 5550142. Only the lookup
+                           drops it; a number not found is dialled as before. */
+                        char phonebook_number[NUMBER_BUFFER_SIZE];
+                        snprintf(phonebook_number, sizeof(phonebook_number), "%s", foundstr);
+                        modem_dial_number_remove(phonebook_number, MODEM_DIAL_NUMBER_PUNCTUATION);
+                        mappedaddr = modem_get_address_from_phonebook(modem, phonebook_number);
                     }
-                    if (!mappedaddr)
-                        mappedaddr = modem_get_address_from_phonebook(modem, foundstr);
                     if (mappedaddr) {
                         snprintf(modem->dial_sound_number, sizeof(modem->dial_sound_number), "%s",
                                  dial_sound_number);
@@ -4358,11 +4405,36 @@ modem_accept_incoming_call(modem_t *modem)
     }
 }
 
+/* One millisecond of the escape sequence's guard time (S12, in 50ths of a
+   second). The DTE's silence counts in cmdpause, which every byte from the
+   DTE in data mode clears. After a guard time of silence the next escape
+   character (S2) is the first of the sequence: a sequence left short of
+   three is abandoned, as on a Hayes modem, whose escape characters must
+   each follow the last within the guard time. Three escape characters
+   followed by a guard time of silence return to command mode with OK. */
+static void
+modem_escape_guard_tick(modem_t *modem)
+{
+    const int guard_ms = modem->reg[MREG_GUARD_TIME] * 20;
+
+    /* Stop counting past the guard time, so a long silence can't overflow. */
+    if (modem->cmdpause <= guard_ms)
+        modem->cmdpause++;
+    if (modem->cmdpause <= guard_ms)
+        return;
+    if (modem->plusinc == 4) {
+        modem_log(modem->log, "Escape sequence triggered, returning to command mode\n");
+        modem->mode = MODEM_MODE_COMMAND;
+        modem_send_res(modem, ResOK);
+        modem->plusinc = 0;
+    } else
+        modem->plusinc = 1;
+}
+
 static void
 modem_cmdpause_timer_callback(void *priv)
 {
     modem_t *modem            = (modem_t *) priv;
-    uint32_t guard_threshold = 0;
     timer_on_auto(&modem->cmdpause_timer, 1000);
     modem_carrier_loss_tick(modem);
     const bool pnp_eligible = !modem->connected && !modem->ringing
@@ -4666,18 +4738,7 @@ modem_cmdpause_timer_callback(void *priv)
         && modem->mode != MODEM_MODE_VOICE_TX && modem->mode != MODEM_MODE_VOICE_RX
         && modem->mode != MODEM_MODE_VOICE_TR
         && !modem->fax_rx_active && !modem->fax_rx_complete_pending) {
-        modem->cmdpause++;
-        guard_threshold = (uint32_t) (modem->reg[MREG_GUARD_TIME] * 20);
-        if (modem->cmdpause > guard_threshold) {
-            if (modem->plusinc == 0) {
-                modem->plusinc = 1;
-            } else if (modem->plusinc == 4) {
-                modem_log(modem->log, "Escape sequence triggered, returning to command mode\n");
-                modem->mode = MODEM_MODE_COMMAND;
-                modem_send_res(modem, ResOK);
-                modem->plusinc = 0;
-            }
-        }
+        modem_escape_guard_tick(modem);
     }
 }
 
@@ -4768,6 +4829,7 @@ modem_init(UNUSED(const device_t *info))
 {
     modem_t    *modem          = (modem_t *) calloc(1, sizeof(modem_t));
     const char *phonebook_file = NULL;
+    int         dial_allow_skipped;
 
     if (!modem)
         return NULL;
@@ -4781,8 +4843,16 @@ modem_init(UNUSED(const device_t *info))
     modem_sound_set_region(modem->sound, device_get_config_int("sound_region"));
     modem_load_sound_config(modem->sound);
     sound_in_add_handler(modem_voice_capture, modem);
-    sound_add_handler(modem_voice_playback, modem);
+    modem->sound_source = sound_source_add_stream(I_MODEM, modem_voice_playback, modem);
     modem->listen_port = device_get_config_int("listen_port");
+    {
+        const char *addr = device_get_config_string("listen_addr");
+
+        modem->listen_addr     = 0;
+        modem->listen_addr_bad = addr && addr[0] && !modem_parse_ipv4_addr(addr, &modem->listen_addr);
+    }
+    dial_allow_skipped = modem_dial_allow_init(&modem->dial_allow,
+                                               device_get_config_string("dial_allow"));
     modem->telnet_mode = device_get_config_int("telnet_mode");
 
     modem->connection_type = device_get_config_int("connection_type");
@@ -4863,6 +4933,9 @@ modem_init(UNUSED(const device_t *info))
                                    modem_char_port_config, modem);
     modem->log = char_log_open(modem->char_port, "CHAR MODEM");
     modem_log(modem->log, "init()\n");
+    if (dial_allow_skipped)
+        modem_log(modem->log, "dial_allow: skipped %d entries that are not a.b.c.d[:port]\n",
+                  dial_allow_skipped);
 #ifdef ENABLE_MODEM_RAW_CAPTURE
     modem_log(modem->log, "SERIAL PNP profile=%d\n", modem->pnp.profile);
 #endif
@@ -4902,7 +4975,8 @@ modem_close(void *priv)
     modem->listen_port = 0;
     modem_reset(modem);
     sound_in_remove_handler(modem_voice_capture, modem);
-    sound_remove_handler(modem_voice_playback, modem);
+    sound_source_remove(modem->sound_source);
+    modem->sound_source = NULL;
 
 #ifdef ENABLE_VSERVER
     vserver_close(modem->vserver);
@@ -5033,11 +5107,33 @@ static const device_config_t modem_config[] = {
         .bios           = { { 0 } }
     },
     {
+        .name           = "listen_addr",
+        .description    = "Listen only on this IPv4 address (empty: all)",
+        .type           = CONFIG_STRING,
+        .default_string = "",
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    {
         .name           = "phonebook_file",
         .description    = "Phonebook File",
         .type           = CONFIG_FNAME,
         .default_string = NULL,
         .file_filter    = "Text files (*.txt)|*.txt",
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "dial_allow",
+        .description    = "Dial out only to these a.b.c.d:port (empty: any)",
+        .type           = CONFIG_STRING,
+        .default_string = "",
+        .default_int    = 0,
+        .file_filter    = NULL,
         .spinner        = { 0 },
         .selection      = { { 0 } },
         .bios           = { { 0 } }

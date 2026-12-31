@@ -456,3 +456,42 @@ nvr_fopen(char *str, char *mode)
 {
     return (plat_fopen(nvr_path(str), mode));
 }
+
+FILE *
+nvr_replace_open(const char *str)
+{
+    char part[1024];
+
+    snprintf(part, sizeof(part), "%s.part", str);
+
+    return nvr_fopen(part, "wb");
+}
+
+/* Returns 1 if the new file is in place. fp may be NULL. */
+int
+nvr_replace_close(const char *str, FILE *fp)
+{
+    char name[1024];
+    char path[1024];
+    char part[1024 + 8];
+    int  ok;
+
+    if (fp == NULL)
+        return 0;
+
+    snprintf(name, sizeof(name), "%s", str);
+    snprintf(path, sizeof(path), "%s", nvr_path(name));
+    snprintf(part, sizeof(part), "%s.part", path);
+
+    ok = !ferror(fp);
+    ok &= !fclose(fp);
+#ifdef _WIN32
+    if (ok)
+        remove(path); /* rename() won't replace it here */
+#endif
+    ok = ok && !rename(part, path);
+    if (!ok)
+        remove(part);
+
+    return ok;
+}

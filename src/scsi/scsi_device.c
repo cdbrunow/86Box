@@ -100,15 +100,29 @@ scsi_device_request_sense(scsi_device_t *dev, uint8_t *buffer, uint8_t alloc_len
 void
 scsi_device_reset(scsi_device_t *dev)
 {
+    dev->in_data = 0;
     if (dev->reset)
         dev->reset(dev->sc);
 }
 
+/* Whether a command is under way: every card names the LUN as it starts one
+   and SCSI_LUN_USE_CDB when it has the status, and a card that does neither
+   still has the data phase between the two halves of a command. */
+int
+scsi_device_in_use(scsi_device_t *dev)
+{
+    return (dev->sc != NULL) && (dev->in_data || (dev->sc->cur_lun != SCSI_LUN_USE_CDB));
+}
+
+/* A device that is being taken out is there for the command it is on, and for
+   no other. */
 int
 scsi_device_present(scsi_device_t *dev)
 {
     if (dev->type == SCSI_NONE)
         return 0;
+    else if (dev->leaving)
+        return scsi_device_in_use(dev);
     else
         return 1;
 }
@@ -139,13 +153,16 @@ scsi_device_command_phase0(scsi_device_t *dev, uint8_t *cdb)
     }
 
     /* Finally, execute the SCSI command immediately and get the transfer length. */
-    dev->phase  = SCSI_PHASE_COMMAND;
-    dev->status = scsi_device_target_command(dev, cdb);
+    dev->phase   = SCSI_PHASE_COMMAND;
+    dev->status  = scsi_device_target_command(dev, cdb);
+    dev->in_data = ((dev->phase == SCSI_PHASE_DATA_IN) || (dev->phase == SCSI_PHASE_DATA_OUT)) &&
+                   (dev->buffer_length > 0) && (dev->sc->temp_buffer != NULL);
 }
 
 void
 scsi_device_command_stop(scsi_device_t *dev)
 {
+    dev->in_data = 0;
     if (dev->command_stop) {
         dev->command_stop(dev->sc);
         dev->status = SCSI_STATUS_OK;
@@ -155,6 +172,7 @@ scsi_device_command_stop(scsi_device_t *dev)
 void
 scsi_device_command_phase1(scsi_device_t *dev)
 {
+    dev->in_data = 0;
     if (!dev->sc)
         return;
 
@@ -410,6 +428,11 @@ scsi_bus_update(scsi_bus_t *scsi_bus, int bus)
                         /*If the SCSI phase is Data In or Data Out, allocate the SCSI buffer based on the transfer length of the command*/
                         if (dev->buffer_length && ((dev->phase == SCSI_PHASE_DATA_IN) || (dev->phase == SCSI_PHASE_DATA_OUT))) {
                             p = scsi_device_get_callback(dev);
+                            /* The cards on this bus wait the period for every byte or block
+                               and not once for the command, so a tape's time for the whole
+                               command can't be used here: it goes at the card's speed. */
+                            if (dev->type == SCSI_REMOVABLE_TAPE)
+                                p = -1.0;
                             scsi_bus->period = (p > 0.0) ? ((p / scsi_bus->divider) * scsi_bus->multi) : (((double) dev->buffer_length) * scsi_bus->speed);
                             scsi_device_log("SCSI ID %i: command 0x%02x for p = %lf, update = %lf, len = %i, dmamode = %x\n", scsi_bus->target_id, scsi_bus->command[0], scsi_device_get_callback(dev), scsi_bus->period, dev->buffer_length, scsi_bus->tx_mode);
                         }
@@ -511,6 +534,10 @@ scsi_bus_update(scsi_bus_t *scsi_bus, int bus)
                 scsi_bus->bus_out = BUS_BSY | BUS_REQ;
                 scsi_bus->command_pos = 0;
                 SET_BUS_STATE(scsi_bus, SCSI_PHASE_COMMAND);
+            } else {
+                /* Taken out between its selection and the message. */
+                scsi_bus->state   = STATE_IDLE;
+                scsi_bus->bus_out = 0;
             }
             break;
 
