@@ -236,8 +236,7 @@ a Python model of the protocol above. It completed its start-up handshake,
 issued Enquiry, printed firmware "1.99", hooked INT 13h, and performed reads,
 writes, and functions 08h/15h correctly, using IRQ 14 for completions.
 
-Not yet examined: `DACMCF.EXE` (which configuration commands it needs), the
-OS/2 and NT drivers, and what the 4 KB ROM embedded in the EISA firmware
+Not yet examined: the OS/2 and NT drivers, and what the 4 KB ROM embedded in the EISA firmware
 images actually is (it is labelled "IBM RAID BIOS 1.06" but does not contain
 the same adapter ID checks).
 
@@ -301,47 +300,123 @@ adapter ID 8FBB). It expects the 4096-byte option ROM (SHA-1
 a052f4047a62404ebf2ec593163afcf352365db2, extracted as described in 5.1) at
 `roms/scsi/mylex/ibm_raid_bios_1.05.bin`.
 
-- Each fixed disk on the card's SCSI bus appears as one system drive (up to
-  8). No striping, mirroring or parity, and no stored configuration yet.
-- Commands: Enquiry (old), system drive size, read/write (plain and
-  scatter/gather, old opcodes), flush, device state (old), direct CDB.
-  Anything else returns status 0105h and is logged.
+### 7.1 Commands of the 1.x firmware, as observed
 
-### 7.1 What has been tested (2026-12-31)
+Everything here was learned by running IBM's `DACMCF.EXE` 2.13, the option
+ROM and `DMC960.SYS` against the emulation and logging what they send. None
+of the opcodes marked "new" appear in the Linux or BSD drivers.
+
+| Opcode | Meaning | Notes |
+|---|---|---|
+| 02h / 03h | Read / write | Old mailbox layout (section 5.2) |
+| 82h / 83h | Read / write, scatter/gather | Not seen in use yet |
+| 04h | Direct CDB | Byte 0 of the block is channel (high nibble) and target |
+| 05h | Enquiry | Byte 39 (free state-change entries) must be >= 14 for DACMCF |
+| 06h | **Write configuration** (new) | Block layout below |
+| 07h | **Read configuration** (new) | Status 0002h when none is stored; DACMCF also handles 0105h and 0106h differently |
+| 08h | **System drive size** (new) | 32-bit sector count; drive number in mailbox byte 7 |
+| 09h, 16h | Rebuild, rebuild asynchronously | Mailbox bytes 2 and 3 are channel and target |
+| 0Ah | Flush | |
+| 0Ch | Rebuild status | 0105h means none in progress |
+| 10h | Start device / set state | Bytes 2, 3 channel and target; byte 4 new state, 0 = leave alone, 02h = write-only ("OFL" in DACMCF), 03h = online |
+| 14h | Get device state | Reply layout still inferred |
+| 3Dh / 3Ch | Read / write Config2 | DACMCF accepts status 0104h and carries on |
+
+DACMCF's "Synchronize" simply reads and rewrites the whole system drive
+with 02h/03h. "Replace drive" sends 10h with state 02h, then rewrites the
+configuration; "Rebuild drive" sends 16h, then polls 0Ch and 14h.
+
+### 7.2 Configuration block (opcodes 06h/07h)
+
+3532 bytes for this two-channel card, little-endian:
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 1 | Number of system drives (bytes 1-3 zero) |
+| 4 + 420*i | 420 | System drive i (eight slots) |
+| 3364 + 12*j | 12 | Physical disk j = channel * 7 + target (14 entries) |
+
+System drive: byte 0 state (03h online, 04h critical, FFh offline), byte 1
+RAID level (0, 1 or 5), byte 2 number of arms, byte 3 zero; then eight
+52-byte arm entries. Arm entry: byte 0 = 01h; bytes 1-3 hold the creation
+date (month, day, year) in the first arm only; then up to four 12-byte
+extents, of which DACMCF fills one: channel, target, two zero bytes, 32-bit
+start sector, 32-bit sector count.
+
+Physical disk: byte 0 present, byte 1 = F1h (meaning unknown), byte 3 state
+(00h dead, 02h write-only, 03h online, 10h presumably standby), bytes 8-11
+size in sectors rounded down to a megabyte.
+
+A RAID 1 drive of two 63488-sector arms is shown as 31 MB and a RAID 5 of
+three such arms as 62 MB, which fixes the capacity rules used here.
+
+DACMCF's drive bays map to channel 0 targets 0-3 (bays 1-4) and channel 1
+targets 1-3 (bays 5-7), the IBM Server 95 wiring.
+
+### 7.3 What the emulation does
+
+- Two channels of seven targets on the card's one 86Box SCSI bus:
+  channel 0 is SCSI IDs 0-6, channel 1 is IDs 8-14.
+- The configuration is stored in `dac960m_ibm_<n>.nvr`. Until one has been
+  written, each fixed disk is presented as a system drive of its own; delete
+  the file to return to that.
+- RAID 0, RAID 1 (two disks, or the staggered "hybrid" form with more) and
+  RAID 5, with 8 KB stripe units. **The on-disk arrangement is the
+  emulation's own** and is not known to match real firmware, so images taken
+  from a real array will not read correctly.
+- One missing disk is tolerated at levels 1 and 5. A configured disk that
+  goes missing is recorded as dead and stays dead when it returns, until it
+  is rebuilt. Rebuilds run to completion inside the command.
+- Not implemented: hot spares taking over automatically, background or
+  progress-reporting rebuilds, bad-block tables, the event log, Config2
+  settings, more than one extent per arm.
+
+### 7.4 What has been tested (2026-12-31)
 
 Built into 86Box (Release, Qt offscreen, `-DAUTOMATION=ON`) and driven
 through the automation socket on an emulated **IBM PS/2 Model 80 (type 2)**,
-386DX-20, 4 MB, one 64 MB SCSI disk at ID 1:
+386DX-20, 4 MB.
+
+Single disk, no configuration:
 
 | Test | Result |
 |---|---|
 | Reference diskette 1.12 with `@8FBB.ADF` added, automatic configuration | Completes; card enabled, IRQ 14, window DE000h, I/O 1C00h |
-| Option ROM at POST | Prints "1.05 - May 10, 1994", firmware "1.99", 1 drive |
+| Option ROM at POST | Prints "1.05 - May 10, 1994", firmware "1.99", drive count |
 | IBM DOS 5.00 from floppy, BIOS only | Drive visible; FDISK creates and activates a partition |
-| FreeDOS 1.3 from floppy | `format c: /s /u` with full surface scan of 126944 sectors, no errors |
-| Boot from the RAID drive, no floppy | Works (see note) |
-| IBM DOS 5 with `DMC960.SYS` and `RAIDASPI.SYS` in CONFIG.SYS | Both load; file copy to C: verified |
-| `DACMCF.EXE` configuration utility | Starts, then stops with "Fatal error": needs opcode 3Dh |
+| FreeDOS 1.3 from floppy | `format c: /s /u` with full surface scan, no errors |
+| Boot from the card, no floppy | Works (see note) |
+| IBM DOS 5 with `DMC960.SYS` and `RAIDASPI.SYS` | Both load; file copy verified |
+
+Seven disks (four on channel 0, three on channel 1), arrays made in DACMCF:
+
+| Test | Result |
+|---|---|
+| Create array of three disks and one of two; define RAID 5 (62 MB) and RAID 1 (31 MB); save | "Saved configuration successful" |
+| Reboot | ROM reports 2 drives; FreeDOS sees both |
+| FDISK, FORMAT with surface scan, XCOPY of 73 files to each | No errors; host check: mirror halves identical, RAID 5 parity consistent over the whole array |
+| Remove one RAID 5 disk | DACMCF shows it "DDD" and the drive "Critical"; files compare equal; new file written and verified |
+| Put the (stale) disk back | Stays "DDD" |
+| DACMCF Replace drive, then Rebuild drive | "OFL", then "Rebuild completed successfully", "ONL" |
+| DACMCF Synchronize | "successfull" |
+| After rebuild | Files compare equal, including the one written while degraded; parity consistent |
+
+Outside the emulator, two stub harnesses link the C file against fake
+services under ASan/UBSan: one covers every command, the other runs about
+2000 random reads and writes per system drive against shadow copies across
+RAID 0, 1 (two- and three-disk) and 5, including degraded operation,
+rebuild, persistence of the dead state and double failure.
 
 Note on booting: the boot record FreeDOS FDISK writes takes the drive number
 from DL, and the Model 80 BIOS enters it with DL=0, so it fails with "read
-error". A boot record that takes the drive from the partition entry, as IBM
-and Microsoft ones do, boots normally. This is not a card issue.
+error". A boot record that takes the drive from the partition entry boots
+normally. This is not a card issue.
 
-Findings from DACMCF (disassembled at image offset 6346h): it reads POS
-through ports 96h/102h/105h, checks the ROM signature in the window, then
-sends Enquiry and requires byte 39 of the reply (free state-change entries)
-to be at least 14. Its next command is 3Dh, which matches Linux's
-"ReadConfig2".
+### 7.5 Not done yet
 
-### 7.2 Not done yet
-
-- Configuration commands (3Dh/3Ch Config2, 4Eh/4Fh configuration, and
-  whatever DACMCF sends after them), with the configuration stored in an NVR
-  file.
-- Real arrays: mapping system drives onto several disks (RAID 0, 1, 5).
-- OS/2, NT 3.1 and NetWare drivers have not been tried.
-- The old device-state reply layout is still inferred, not confirmed.
+- DACMCF functions not exercised: hot-spare definition, delete array,
+  Initialize, Advanced functions, Drive information.
+- IBM's own `RAIDCF34.EXE`, and the OS/2, NT 3.1 and NetWare drivers.
+- Booting an operating system from an array (only data drives were tested).
 - EISA and PCI front ends.
-- The stub harness and automation scripts used for testing are not in the
-  repository.
+- The stub harnesses and automation scripts are not in the repository.

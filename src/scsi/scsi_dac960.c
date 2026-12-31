@@ -15,8 +15,11 @@
  *          doorbell registers, so that is what is implemented here. See
  *          doc/dac960-research.md for where each fact comes from.
  *
- *          Every fixed disk on the card's SCSI bus is presented as one
- *          "system drive" of its own; there is no striping or parity.
+ *          Arrays are defined with the card's own setup utility, which
+ *          stores a configuration block that is kept in an NVR file. RAID
+ *          levels 0, 1 and 5 are mapped onto the disks on the card's SCSI
+ *          bus. Until a configuration has been written, every fixed disk
+ *          is presented as one system drive of its own.
  *
  *          SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -38,6 +41,7 @@
 #include <86box/rom.h>
 #include <86box/device.h>
 #include <86box/plat.h>
+#include <86box/nvr.h>
 #include <86box/scsi.h>
 #include <86box/scsi_device.h>
 #include <86box/scsi_dac960.h>
@@ -72,9 +76,17 @@
 #define CMD_WRITE_OLD        0x03
 #define CMD_DCDB             0x04
 #define CMD_ENQUIRY_OLD      0x05
+#define CMD_WRITE_CONFIG_OLD 0x06
+#define CMD_READ_CONFIG_OLD  0x07
 #define CMD_SYSDRIVE_SIZE     0x08 /* not in any open driver; used by the BIOS */
+#define CMD_REBUILD          0x09
 #define CMD_FLUSH            0x0a
+#define CMD_REBUILD_STAT     0x0c
+#define CMD_START_DEVICE     0x10
 #define CMD_DEVICE_STATE_OLD 0x14
+#define CMD_REBUILD_ASYNC    0x16
+#define CMD_WRITE_CONFIG2    0x3c
+#define CMD_READ_CONFIG2     0x3d
 #define CMD_READ_SG_OLD      0x82
 #define CMD_WRITE_SG_OLD     0x83
 
@@ -83,12 +95,42 @@
 #define STS_DRIVE_OFFLINE   0x0002
 #define STS_CHECK_CONDITION 0x0002
 #define STS_NO_DEVICE       0x000e
+#define STS_NO_CONFIG       0x0002
+#define STS_REBUILD_ONLINE  0x0002 /* the disk is not dead */
+#define STS_REBUILD_FAILED  0x0004
+#define STS_UNSUPPORTED     0x0104 /* DACMCF accepts this for Config2 */
 #define STS_INVALID         0x0105
 
 #define DAC_MAX_SYSDRIVES 8
 #define DAC_QUEUE_LEN     16
 #define DAC_CHUNK_SECTORS 128
 #define DAC_DELAY_US      200.0
+#define DAC_MAX_ARMS      8
+#define DAC_CHANNELS      2
+#define DAC_TARGETS       7
+#define DAC_STRIPE        16 /* sectors per stripe unit: 8 KB */
+
+/* Layout of the configuration block exchanged by opcodes 06h and 07h, as
+   written by IBM's DACMCF 2.13: a count, eight system drives of eight arms
+   each, then one entry per channel and target. */
+#define CFG_SD_OFFSET 4
+#define CFG_ARM_SIZE  52
+#define CFG_SD_SIZE   (4 + (DAC_MAX_ARMS * CFG_ARM_SIZE))
+#define CFG_PD_OFFSET (CFG_SD_OFFSET + (DAC_MAX_SYSDRIVES * CFG_SD_SIZE))
+#define CFG_PD_SIZE   12
+#define CFG_PD_COUNT  (DAC_CHANNELS * DAC_TARGETS)
+#define CFG_SIZE      (CFG_PD_OFFSET + (CFG_PD_COUNT * CFG_PD_SIZE))
+
+/* System drive states, as the firmware reports them. */
+#define SD_ONLINE   0x03
+#define SD_CRITICAL 0x04
+#define SD_OFFLINE  0xff
+
+/* Physical disk states, likewise. */
+#define PD_DEAD    0x00
+#define PD_WRONLY  0x02 /* replaced, waiting for a rebuild */
+#define PD_ONLINE  0x03
+#define PD_STANDBY 0x10
 
 typedef struct dac960_xfer_t {
     uint32_t addr; /* current guest address */
@@ -96,6 +138,23 @@ typedef struct dac960_xfer_t {
     uint32_t sg;   /* address of the next scatter/gather entry */
     int      segs; /* entries left, or -1 for one flat buffer */
 } dac960_xfer_t;
+
+typedef struct dac960_arm_t {
+    uint8_t  id;    /* SCSI ID on the card's bus */
+    uint8_t  chan;
+    uint8_t  targ;
+    uint8_t  ok;    /* the disk is there and large enough */
+    uint32_t start; /* first sector used on the disk */
+    uint32_t size;  /* sectors used */
+} dac960_arm_t;
+
+typedef struct dac960_sd_t {
+    uint8_t      level;
+    uint8_t      narms;
+    uint8_t      state;
+    uint32_t     size; /* usable sectors */
+    dac960_arm_t arm[DAC_MAX_ARMS];
+} dac960_sd_t;
 
 typedef struct dac960_t {
     uint8_t pos_regs[8];
@@ -119,10 +178,16 @@ typedef struct dac960_t {
     uint8_t q_head;
     uint8_t q_count;
 
-    uint8_t bus;
-    uint8_t nsys;
-    uint8_t sys_id[DAC_MAX_SYSDRIVES];
-    uint32_t sys_size[DAC_MAX_SYSDRIVES];
+    uint8_t     bus;
+    uint8_t     nsys;
+    dac960_sd_t sd[DAC_MAX_SYSDRIVES];
+
+    /* The configuration as the setup utility wrote it, kept in an NVR file. */
+    uint8_t cfg[CFG_SIZE];
+    uint8_t cfg_valid;
+    char    nvr_name[64];
+
+    uint8_t iobuf[DAC_CHUNK_SECTORS * 512];
 
     pc_timer_t timer;
 } dac960_t;
@@ -281,28 +346,425 @@ dac960_scsi(dac960_t *dev, uint8_t id, uint8_t *cdb, dac960_xfer_t *x,
     return sd->status;
 }
 
-/* Work out which disks exist. Done on demand rather than at start-up,
+/* Channel and target as the firmware numbers them, to an ID on the single
+   SCSI bus 86Box gives the card: channel 0 is IDs 0-6, channel 1 IDs 8-14. */
+static uint8_t
+dac960_id(uint8_t chan, uint8_t targ)
+{
+    if ((chan >= DAC_CHANNELS) || (targ >= DAC_TARGETS))
+        return 0xff;
+
+    return (chan * 8) + targ;
+}
+
+static int
+dac960_disk_present(const dac960_t *dev, uint8_t id)
+{
+    if (id >= SCSI_ID_MAX)
+        return 0;
+
+    return scsi_device_present((scsi_device_t *) &scsi_devices[dev->bus][id]) && (scsi_devices[dev->bus][id].type == SCSI_FIXED_DISK);
+}
+
+/* Size of a disk in sectors, or 0 if it does not answer. */
+static uint32_t
+dac960_disk_size(dac960_t *dev, uint8_t id)
+{
+    uint8_t cdb[12] = { 0x25 }; /* READ CAPACITY (10) */
+    uint8_t cap[8]  = { 0 };
+
+    if (!dac960_disk_present(dev, id) || (dac960_scsi(dev, id, cdb, NULL, cap, 8) != SCSI_STATUS_OK))
+        return 0;
+
+    return (((uint32_t) cap[0] << 24) | (cap[1] << 16) | (cap[2] << 8) | cap[3]) + 1;
+}
+
+/* Read or write up to DAC_CHUNK_SECTORS sectors of one disk. 0 on success. */
+static int
+dac960_disk_io(dac960_t *dev, uint8_t id, uint32_t lba, uint32_t n, uint8_t *buf, int write)
+{
+    uint8_t cdb[12] = { 0 };
+
+    cdb[0] = write ? 0x2a : 0x28; /* WRITE (10) / READ (10) */
+    cdb[2] = lba >> 24;
+    cdb[3] = lba >> 16;
+    cdb[4] = lba >> 8;
+    cdb[5] = lba;
+    cdb[7] = n >> 8;
+    cdb[8] = n;
+
+    return (dac960_scsi(dev, id, cdb, NULL, buf, n * 512) == SCSI_STATUS_OK) ? 0 : -1;
+}
+
+static int
+dac960_arm_io(dac960_t *dev, const dac960_arm_t *arm, uint32_t sect, uint32_t n, uint8_t *buf, int write)
+{
+    if (!arm->ok || ((sect + n) > arm->size))
+        return -1;
+
+    return dac960_disk_io(dev, arm->id, arm->start + sect, n, buf, write);
+}
+
+static void
+dac960_xor(uint8_t *dst, const uint8_t *src, uint32_t len)
+{
+    for (uint32_t i = 0; i < len; i++)
+        dst[i] ^= src[i];
+}
+
+/* XOR together the same part of a RAID 5 row from every member but one.
+   That yields the missing member's contents, or the parity of the rest. */
+static int
+dac960_r5_xor_others(dac960_t *dev, const dac960_sd_t *sd, uint8_t skip, uint8_t skip2,
+                     uint32_t sect, uint32_t n, uint8_t *out)
+{
+    uint8_t tmp[DAC_STRIPE * 512];
+
+    memset(out, 0x00, n * 512);
+    for (uint8_t j = 0; j < sd->narms; j++) {
+        if ((j == skip) || (j == skip2))
+            continue;
+        if (dac960_arm_io(dev, &sd->arm[j], sect, n, tmp, 0))
+            return -1;
+        dac960_xor(out, tmp, n * 512);
+    }
+
+    return 0;
+}
+
+/*
+ * Read or write part of a system drive through a host buffer.
+ *
+ * The on-disk arrangement is this emulation's own; it is not known to match
+ * what real firmware writes. Data is cut into units of DAC_STRIPE sectors.
+ *   RAID 0: unit u is on member u mod n, row u / n.
+ *   RAID 1: the members are treated as one run of slots, slot p being on
+ *           member p mod n, row p / n; unit u is stored in slots 2u and
+ *           2u + 1. With two members that is a plain mirror, with more it
+ *           is the staggered mirror IBM's utility calls hybrid RAID 1.
+ *   RAID 5: row r holds n - 1 data units and one parity unit, the parity
+ *           on member (n - 1) - (r mod n), the data on the others in order.
+ * One missing member is tolerated at levels 1 and 5.
+ */
+static int
+dac960_sd_io(dac960_t *dev, const dac960_sd_t *sd, uint32_t lba, uint32_t count, uint8_t *buf, int write)
+{
+    const uint8_t n = sd->narms;
+
+    if ((n == 0) || (sd->state == SD_OFFLINE))
+        return -1;
+
+    while (count > 0) {
+        const uint32_t off = lba % DAC_STRIPE;
+        const uint32_t len = MIN(count, DAC_STRIPE - off);
+        const uint32_t u   = lba / DAC_STRIPE;
+        int            err = 0;
+
+        if (sd->level == 1) {
+            const uint32_t      s  = u * 2;
+            const dac960_arm_t *a0 = &sd->arm[s % n];
+            const dac960_arm_t *a1 = &sd->arm[(s + 1) % n];
+            const uint32_t      p0 = ((s / n) * DAC_STRIPE) + off;
+            const uint32_t      p1 = (((s + 1) / n) * DAC_STRIPE) + off;
+
+            if (write) {
+                if (!a0->ok && !a1->ok)
+                    err = -1;
+                if (a0->ok)
+                    err |= dac960_arm_io(dev, a0, p0, len, buf, 1);
+                if (a1->ok)
+                    err |= dac960_arm_io(dev, a1, p1, len, buf, 1);
+            } else if (a0->ok)
+                err = dac960_arm_io(dev, a0, p0, len, buf, 0);
+            else
+                err = dac960_arm_io(dev, a1, p1, len, buf, 0);
+        } else if ((sd->level == 5) && (n >= 3)) {
+            const uint32_t      r    = u / (n - 1);
+            const uint8_t       k    = u % (n - 1);
+            const uint8_t       p    = (n - 1) - (r % n);
+            const uint8_t       a    = (k < p) ? k : (k + 1);
+            const uint32_t      sect = (r * DAC_STRIPE) + off;
+            const dac960_arm_t *da   = &sd->arm[a];
+            const dac960_arm_t *pa   = &sd->arm[p];
+            uint8_t             par[DAC_STRIPE * 512];
+            uint8_t             old[DAC_STRIPE * 512];
+
+            if (!write) {
+                if (da->ok)
+                    err = dac960_arm_io(dev, da, sect, len, buf, 0);
+                else
+                    err = dac960_r5_xor_others(dev, sd, a, a, sect, len, buf);
+            } else if (da->ok && pa->ok) {
+                /* New parity = old parity ^ old data ^ new data. */
+                err = dac960_arm_io(dev, da, sect, len, old, 0) | dac960_arm_io(dev, pa, sect, len, par, 0);
+                if (!err) {
+                    dac960_xor(par, old, len * 512);
+                    dac960_xor(par, buf, len * 512);
+                    err = dac960_arm_io(dev, da, sect, len, buf, 1) | dac960_arm_io(dev, pa, sect, len, par, 1);
+                }
+            } else if (da->ok) {
+                /* The parity member is the one that is gone. */
+                err = dac960_arm_io(dev, da, sect, len, buf, 1);
+            } else if (pa->ok) {
+                /* The data member is gone: only the parity can record it. */
+                err = dac960_r5_xor_others(dev, sd, a, p, sect, len, par);
+                if (!err) {
+                    dac960_xor(par, buf, len * 512);
+                    err = dac960_arm_io(dev, pa, sect, len, par, 1);
+                }
+            } else
+                err = -1;
+        } else
+            err = dac960_arm_io(dev, &sd->arm[u % n], ((u / n) * DAC_STRIPE) + off, len, buf, write);
+
+        if (err)
+            return -1;
+
+        buf += len * 512;
+        lba += len;
+        count -= len;
+    }
+
+    return 0;
+}
+
+static uint32_t
+dac960_get32(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+static void
+dac960_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = v & 0xff;
+    p[1] = (v >> 8) & 0xff;
+    p[2] = (v >> 16) & 0xff;
+    p[3] = (v >> 24) & 0xff;
+}
+
+static void
+dac960_cfg_load(dac960_t *dev)
+{
+    FILE *fp = nvr_fopen(dev->nvr_name, "rb");
+
+    dev->cfg_valid = 0;
+    if (fp != NULL) {
+        dev->cfg_valid = (fread(dev->cfg, 1, CFG_SIZE, fp) == CFG_SIZE);
+        fclose(fp);
+    }
+}
+
+static void
+dac960_cfg_save(dac960_t *dev)
+{
+    FILE *fp = nvr_fopen(dev->nvr_name, "wb");
+
+    if (fp != NULL) {
+        fwrite(dev->cfg, 1, CFG_SIZE, fp);
+        fclose(fp);
+    }
+}
+
+/* The configuration's entry for one physical disk. */
+static uint8_t *
+dac960_pd(dac960_t *dev, uint8_t chan, uint8_t targ)
+{
+    return &dev->cfg[CFG_PD_OFFSET + (((chan * DAC_TARGETS) + targ) * CFG_PD_SIZE)];
+}
+
+/* Work out the system drives: from the stored configuration if there is
+   one, otherwise one per disk found. Done on demand rather than at start-up,
    because the disks may attach to the bus after the card does. */
 static void
 dac960_scan(dac960_t *dev)
 {
+    uint8_t changed = 0;
+
+    memset(dev->sd, 0x00, sizeof(dev->sd));
     dev->nsys = 0;
 
-    for (uint8_t id = 0; (id < SCSI_ID_MAX) && (dev->nsys < DAC_MAX_SYSDRIVES); id++) {
-        const scsi_device_t *sd     = &scsi_devices[dev->bus][id];
-        uint8_t              cdb[12] = { 0x25 }; /* READ CAPACITY (10) */
-        uint8_t              cap[8]  = { 0 };
+    if (!dev->cfg_valid) {
+        for (uint8_t id = 0; (id < SCSI_ID_MAX) && (dev->nsys < DAC_MAX_SYSDRIVES); id++) {
+            dac960_sd_t   *sd   = &dev->sd[dev->nsys];
+            const uint32_t size = dac960_disk_size(dev, id);
 
-        if (!scsi_device_present((scsi_device_t *) sd) || (sd->type != SCSI_FIXED_DISK))
-            continue;
+            if (size == 0)
+                continue;
 
-        if (dac960_scsi(dev, id, cdb, NULL, cap, 8) != SCSI_STATUS_OK)
-            continue;
-
-        dev->sys_id[dev->nsys]   = id;
-        dev->sys_size[dev->nsys] = (((uint32_t) cap[0] << 24) | (cap[1] << 16) | (cap[2] << 8) | cap[3]) + 1;
-        dev->nsys++;
+            sd->level       = 0;
+            sd->narms       = 1;
+            sd->state       = SD_ONLINE;
+            sd->size        = size;
+            sd->arm[0].id   = id;
+            sd->arm[0].ok   = 1;
+            sd->arm[0].size = size;
+            dev->nsys++;
+        }
+        return;
     }
+
+    /* A configured disk that has gone missing is recorded as dead, and
+       stays dead when it comes back: its contents are stale by then. Only
+       a rebuild brings it online again. */
+    for (uint8_t i = 0; i < CFG_PD_COUNT; i++) {
+        uint8_t *pd = &dev->cfg[CFG_PD_OFFSET + (i * CFG_PD_SIZE)];
+
+        if (pd[0] && (pd[3] == PD_ONLINE) && !dac960_disk_present(dev, dac960_id(i / DAC_TARGETS, i % DAC_TARGETS))) {
+            pd[3]   = PD_DEAD;
+            changed = 1;
+        }
+    }
+    if (changed)
+        dac960_cfg_save(dev);
+
+    dev->nsys = MIN(dev->cfg[0], DAC_MAX_SYSDRIVES);
+    for (uint8_t i = 0; i < dev->nsys; i++) {
+        const uint8_t *c       = &dev->cfg[CFG_SD_OFFSET + (i * CFG_SD_SIZE)];
+        dac960_sd_t   *sd      = &dev->sd[i];
+        uint8_t        missing = 0;
+        uint32_t       arm_min = 0xffffffff;
+
+        sd->level = c[1] & 0x7f;
+        sd->narms = MIN(c[2], DAC_MAX_ARMS);
+        for (uint8_t k = 0; k < sd->narms; k++) {
+            const uint8_t *a   = c + 4 + (k * CFG_ARM_SIZE);
+            dac960_arm_t  *arm = &sd->arm[k];
+
+            /* Only the first of an arm's four possible extents is used. */
+            arm->id    = dac960_id(a[4], a[5]);
+            arm->start = dac960_get32(&a[8]);
+            arm->size  = dac960_get32(&a[12]);
+            arm->chan  = a[4];
+            arm->targ  = a[5];
+            arm->ok    = (a[4] < DAC_CHANNELS) && (a[5] < DAC_TARGETS) && (dac960_pd(dev, a[4], a[5])[3] == PD_ONLINE) && (dac960_disk_size(dev, arm->id) >= (arm->start + arm->size));
+            if (!arm->ok)
+                missing++;
+            if (arm->size < arm_min)
+                arm_min = arm->size;
+        }
+
+        if (sd->narms == 0)
+            arm_min = 0;
+        arm_min -= arm_min % DAC_STRIPE;
+
+        if (sd->level == 5)
+            sd->size = (sd->narms >= 3) ? (arm_min * (sd->narms - 1)) : 0;
+        else if (sd->level == 1)
+            sd->size = (((arm_min / DAC_STRIPE) * sd->narms) / 2) * DAC_STRIPE;
+        else
+            sd->size = arm_min * sd->narms;
+
+        if ((missing == 0) && (sd->size != 0))
+            sd->state = SD_ONLINE;
+        else if ((missing == 1) && (sd->size != 0) && ((sd->level == 1) || (sd->level == 5)) && (sd->narms >= 2))
+            sd->state = SD_CRITICAL;
+        else
+            sd->state = SD_OFFLINE;
+    }
+}
+
+/* Opcode 06h: the setup utility hands over a complete configuration. */
+static uint16_t
+dac960_cmd_write_config(dac960_t *dev, uint32_t addr)
+{
+    dma_bm_read(addr, dev->cfg, CFG_SIZE, 1);
+    dev->cfg_valid = 1;
+    dac960_cfg_save(dev);
+    dac960_scan(dev);
+
+    return STS_OK;
+}
+
+/* Opcode 07h: return the stored configuration, with the state of each
+   system drive as it is now. */
+static uint16_t
+dac960_cmd_read_config(dac960_t *dev, uint32_t addr)
+{
+    uint8_t out[CFG_SIZE];
+
+    if (!dev->cfg_valid)
+        return STS_NO_CONFIG;
+
+    dac960_scan(dev);
+    memcpy(out, dev->cfg, CFG_SIZE);
+
+    for (uint8_t i = 0; i < dev->nsys; i++)
+        out[CFG_SD_OFFSET + (i * CFG_SD_SIZE)] = dev->sd[i].state;
+
+    dma_bm_write(addr, out, CFG_SIZE, 1);
+
+    return STS_OK;
+}
+
+/*
+ * Opcodes 09h and 16h: rebuild a dead or replaced disk from the rest of its
+ * arrays, then bring it online. Done in one go before the command completes; the real card
+ * works in the background and reports progress.
+ */
+static uint16_t
+dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox)
+{
+    const uint8_t chan = mbox[2];
+    const uint8_t targ = mbox[3];
+    const uint8_t id   = dac960_id(chan, targ);
+    uint8_t      *pd;
+    uint8_t       buf[DAC_STRIPE * 512];
+
+    if (!dev->cfg_valid || (id == 0xff))
+        return STS_INVALID;
+
+    pd = dac960_pd(dev, chan, targ);
+    dac960_scan(dev);
+    if (!pd[0] || (pd[3] == PD_ONLINE))
+        return STS_REBUILD_ONLINE;
+    if (!dac960_disk_present(dev, id))
+        return STS_REBUILD_FAILED;
+
+    for (uint8_t i = 0; i < dev->nsys; i++) {
+        dac960_sd_t   *sd   = &dev->sd[i];
+        const uint8_t  n    = sd->narms;
+        const uint32_t rows = (n != 0) ? ((sd->arm[0].size / DAC_STRIPE)) : 0;
+
+        for (uint8_t k = 0; k < n; k++) {
+            dac960_arm_t *arm = &sd->arm[k];
+
+            if ((arm->id != id) || arm->ok)
+                continue;
+            /* Nothing can restore a striped drive's share of the disk. */
+            if ((sd->level != 1) && (sd->level != 5))
+                continue;
+            if ((sd->state == SD_OFFLINE) || (dac960_disk_size(dev, id) < (arm->start + arm->size)))
+                return STS_REBUILD_FAILED;
+
+            for (uint32_t r = 0; r < rows; r++) {
+                const uint32_t sect = r * DAC_STRIPE;
+
+                if (sd->level == 5) {
+                    if (dac960_r5_xor_others(dev, sd, k, k, sect, DAC_STRIPE, buf))
+                        return STS_REBUILD_FAILED;
+                } else if (sd->level == 1) {
+                    /* This row is one slot; its twin holds the same data. */
+                    const uint32_t slot = (r * n) + k;
+                    const uint32_t twin = slot ^ 1;
+
+                    if ((twin / n) >= rows)
+                        continue;
+                    if (dac960_arm_io(dev, &sd->arm[twin % n], (twin / n) * DAC_STRIPE, DAC_STRIPE, buf, 0))
+                        return STS_REBUILD_FAILED;
+                }
+
+                if (dac960_disk_io(dev, id, arm->start + sect, DAC_STRIPE, buf, 1))
+                    return STS_REBUILD_FAILED;
+            }
+        }
+    }
+
+    pd[3] = PD_ONLINE;
+    dac960_cfg_save(dev);
+    dac960_scan(dev);
+
+    return STS_OK;
 }
 
 static uint16_t
@@ -314,10 +776,11 @@ dac960_cmd_enquiry_old(dac960_t *dev, uint32_t addr)
 
     enq[0] = dev->nsys;
     for (uint8_t i = 0; i < dev->nsys; i++) {
-        enq[4 + (i * 4)] = dev->sys_size[i] & 0xff;
-        enq[5 + (i * 4)] = (dev->sys_size[i] >> 8) & 0xff;
-        enq[6 + (i * 4)] = (dev->sys_size[i] >> 16) & 0xff;
-        enq[7 + (i * 4)] = (dev->sys_size[i] >> 24) & 0xff;
+        dac960_put32(&enq[4 + (i * 4)], dev->sd[i].size);
+        if (dev->sd[i].state == SD_OFFLINE)
+            enq[44]++;
+        else if (dev->sd[i].state == SD_CRITICAL)
+            enq[46]++;
     }
     enq[39] = 32; /* free state-change entries; DACMCF refuses to run below 14 */
     enq[40] = 99; /* firmware minor */
@@ -343,10 +806,7 @@ dac960_cmd_sysdrive_size(dac960_t *dev, const uint8_t *mbox, uint32_t addr)
     if (mbox[7] >= dev->nsys)
         return STS_DRIVE_OFFLINE;
 
-    out[0] = dev->sys_size[mbox[7]] & 0xff;
-    out[1] = (dev->sys_size[mbox[7]] >> 8) & 0xff;
-    out[2] = (dev->sys_size[mbox[7]] >> 16) & 0xff;
-    out[3] = (dev->sys_size[mbox[7]] >> 24) & 0xff;
+    dac960_put32(out, dev->sd[mbox[7]].size);
     dma_bm_write(addr, out, sizeof(out), 1);
 
     return STS_OK;
@@ -358,15 +818,15 @@ dac960_cmd_rw(dac960_t *dev, const uint8_t *mbox, int write, int sg)
     uint32_t      count = mbox[2] | ((mbox[3] & 0x07) << 8);
     uint32_t      lba   = mbox[4] | (mbox[5] << 8) | (mbox[6] << 16) | ((uint32_t) (mbox[3] >> 6) << 24);
     const uint8_t drive = mbox[7];
-    uint32_t      addr  = mbox[8] | (mbox[9] << 8) | (mbox[10] << 16) | ((uint32_t) mbox[11] << 24);
+    uint32_t      addr  = dac960_get32(&mbox[8]);
     dac960_xfer_t x;
 
     if (dev->nsys == 0)
         dac960_scan(dev);
 
-    if (drive >= dev->nsys)
+    if ((drive >= dev->nsys) || (dev->sd[drive].state == SD_OFFLINE))
         return STS_DRIVE_OFFLINE;
-    if ((lba + count) > dev->sys_size[drive])
+    if ((lba + count) > dev->sd[drive].size)
         return STS_INVALID;
 
     if (sg) {
@@ -382,19 +842,14 @@ dac960_cmd_rw(dac960_t *dev, const uint8_t *mbox, int write, int sg)
     }
 
     while (count > 0) {
-        const uint32_t n      = (count > DAC_CHUNK_SECTORS) ? DAC_CHUNK_SECTORS : count;
-        uint8_t        cdb[12] = { 0 };
+        const uint32_t n = MIN(count, DAC_CHUNK_SECTORS);
 
-        cdb[0] = write ? 0x2a : 0x28; /* WRITE (10) / READ (10) */
-        cdb[2] = lba >> 24;
-        cdb[3] = lba >> 16;
-        cdb[4] = lba >> 8;
-        cdb[5] = lba;
-        cdb[7] = n >> 8;
-        cdb[8] = n;
-
-        if (dac960_scsi(dev, dev->sys_id[drive], cdb, &x, NULL, n * 512) != SCSI_STATUS_OK)
+        if (write)
+            dac960_guest_copy(&x, dev->iobuf, n * 512, 0);
+        if (dac960_sd_io(dev, &dev->sd[drive], lba, n, dev->iobuf, write))
             return STS_DATA_ERROR;
+        if (!write)
+            dac960_guest_copy(&x, dev->iobuf, n * 512, 1);
 
         lba += n;
         count -= n;
@@ -403,30 +858,49 @@ dac960_cmd_rw(dac960_t *dev, const uint8_t *mbox, int write, int sg)
     return STS_OK;
 }
 
+/*
+ * Opcode 10h: spin a disk up and, if mailbox byte 4 is not zero, put it in
+ * that state. DACMCF probes every bay with a zero there, which must leave
+ * the disk as it is, and sends 02h (write-only) when the user declares a
+ * dead disk replaced, ahead of the rebuild.
+ */
+static uint16_t
+dac960_cmd_start_device(dac960_t *dev, const uint8_t *mbox)
+{
+    if (!dac960_disk_present(dev, dac960_id(mbox[2], mbox[3])))
+        return STS_INVALID;
+
+    if ((mbox[4] != 0x00) && dev->cfg_valid) {
+        uint8_t *pd = dac960_pd(dev, mbox[2], mbox[3]);
+
+        if (pd[0] && (pd[3] != mbox[4])) {
+            pd[3] = mbox[4];
+            dac960_cfg_save(dev);
+            dac960_scan(dev);
+        }
+    }
+
+    return STS_OK;
+}
+
 static uint16_t
 dac960_cmd_device_state_old(dac960_t *dev, const uint8_t *mbox)
 {
-    const uint8_t  chan = mbox[2];
-    const uint8_t  targ = mbox[3];
-    const uint32_t addr = mbox[8] | (mbox[9] << 8) | (mbox[10] << 16) | ((uint32_t) mbox[11] << 24);
+    const uint8_t  id     = dac960_id(mbox[2], mbox[3]);
+    const uint32_t addr   = dac960_get32(&mbox[8]);
     uint8_t        st[12] = { 0 };
+    uint32_t       size;
 
-    if ((chan != 0) || (targ >= SCSI_ID_MAX))
+    if (id == 0xff)
         return STS_INVALID;
 
-    if (dev->nsys == 0)
-        dac960_scan(dev);
-
-    for (uint8_t i = 0; i < dev->nsys; i++) {
-        if (dev->sys_id[i] != targ)
-            continue;
-        st[0]  = 0x01; /* present */
-        st[1]  = 0x01; /* disk */
-        st[3]  = 0x03; /* online */
-        st[8]  = dev->sys_size[i] & 0xff;
-        st[9]  = (dev->sys_size[i] >> 8) & 0xff;
-        st[10] = (dev->sys_size[i] >> 16) & 0xff;
-        st[11] = (dev->sys_size[i] >> 24) & 0xff;
+    size = dac960_disk_size(dev, id);
+    if (size != 0) {
+        st[0] = 0x01; /* present */
+        st[1] = 0x01; /* disk */
+        st[3] = 0x03; /* online */
+        /* The firmware deals in whole megabytes of a disk. */
+        dac960_put32(&st[8], size & ~0x7ffU);
     }
 
     dma_bm_write(addr, st, sizeof(st), 1);
@@ -441,12 +915,14 @@ dac960_cmd_dcdb(dac960_t *dev, uint32_t addr)
     uint8_t       dcdb[88];
     uint8_t       cdb[12] = { 0 };
     uint8_t       st;
+    uint8_t       id;
     uint32_t      len;
     dac960_xfer_t x;
 
     dma_bm_read(addr, dcdb, sizeof(dcdb), 1);
 
-    if ((dcdb[0] >> 4) != 0)
+    id = dac960_id(dcdb[0] >> 4, dcdb[0] & 0x0f);
+    if (id == 0xff)
         return STS_NO_DEVICE;
 
     len = dcdb[2] | (dcdb[3] << 8) | ((uint32_t) (dcdb[8] >> 4) << 16);
@@ -457,7 +933,7 @@ dac960_cmd_dcdb(dac960_t *dev, uint32_t addr)
     x.sg   = 0;
     x.segs = -1;
 
-    st = dac960_scsi(dev, dcdb[0] & 0x0f, cdb, &x, NULL, len);
+    st = dac960_scsi(dev, id, cdb, &x, NULL, len);
     if (st == 0xff)
         return STS_NO_DEVICE;
 
@@ -474,7 +950,7 @@ dac960_cmd_dcdb(dac960_t *dev, uint32_t addr)
         rs[4] = n;
         memset(&dcdb[22], 0, 64);
         if (n > 0)
-            dac960_scsi(dev, dcdb[0] & 0x0f, rs, NULL, &dcdb[22], n);
+            dac960_scsi(dev, id, rs, NULL, &dcdb[22], n);
     } else
         dcdb[9] = 0;
 
@@ -513,6 +989,28 @@ dac960_execute(dac960_t *dev)
             break;
         case CMD_DEVICE_STATE_OLD:
             status = dac960_cmd_device_state_old(dev, mbox);
+            break;
+        case CMD_START_DEVICE:
+            status = dac960_cmd_start_device(dev, mbox);
+            break;
+        case CMD_REBUILD:
+        case CMD_REBUILD_ASYNC:
+            status = dac960_cmd_rebuild(dev, mbox);
+            break;
+        case CMD_WRITE_CONFIG_OLD:
+            status = dac960_cmd_write_config(dev, addr);
+            break;
+        case CMD_READ_CONFIG_OLD:
+            status = dac960_cmd_read_config(dev, addr);
+            break;
+        case CMD_READ_CONFIG2:
+        case CMD_WRITE_CONFIG2:
+            status = STS_UNSUPPORTED;
+            break;
+        case CMD_REBUILD_STAT:
+            /* Rebuilds finish before their command does, so none is ever
+               in progress; DACMCF then checks the disk's state instead. */
+            status = STS_INVALID;
             break;
         case CMD_DCDB:
             status = dac960_cmd_dcdb(dev, addr);
@@ -699,6 +1197,9 @@ dac960_mca_init(const device_t *info)
     dac960_t *dev = calloc(1, sizeof(dac960_t));
 
     dev->bus = scsi_get_bus();
+
+    snprintf(dev->nvr_name, sizeof(dev->nvr_name), "%s_%d.nvr", info->internal_name, device_get_instance());
+    dac960_cfg_load(dev);
     dev->irq = -1;
 
     rom_init(&dev->rom, DAC960M_IBM_ROM, 0xc0000, DAC_ROM_SIZE, DAC_ROM_SIZE - 1, 0,
