@@ -213,7 +213,7 @@ basic-control / basic-status registers):
 | Port | Use |
 |---|---|
 | base+4 | Attention, write: D0h = command posted in mailbox, D1h = status acknowledged |
-| base+5 | Control, write: bit 0 interrupt enable, bit 1 always set by software, bit 6 written before reading status (42h or 43h), then restored to 02h or 03h |
+| base+5 | Control, write: bit 0 interrupt enable, bit 1 always set by software, bit 6 acknowledges the interrupt (the line must drop at once; the status stays readable until D1h) |
 | base+7 | Status, read: bit 1 = command complete, status valid |
 
 Sequence: write mailbox, write D0h to attention; on interrupt (or polling
@@ -318,12 +318,14 @@ of the opcodes marked "new" appear in the Linux or BSD drivers.
 | 09h, 16h | Rebuild, rebuild asynchronously | Mailbox bytes 2 and 3 are channel and target |
 | 0Ah | Flush | |
 | 0Ch | Rebuild status | 0105h means none in progress |
+| 17h | Error table | Four counters per channel and target; DACMCF's Drive Information needs it |
+| 1Ch | Enquiry2 | Sent by IBM's OS/2 driver, which carries on after status 0105h |
 | 10h | Start device / set state | Bytes 2, 3 channel and target; byte 4 new state, 0 = leave alone, 02h = write-only ("OFL" in DACMCF), 03h = online |
 | 14h | Get device state | Reply layout still inferred |
 | 3Dh / 3Ch | Read / write Config2 | DACMCF accepts status 0104h and carries on |
 
 DACMCF's "Synchronize" simply reads and rewrites the whole system drive
-with 02h/03h. "Replace drive" sends 10h with state 02h, then rewrites the
+with 02h/03h, and "Initialize" likewise uses ordinary writes. "Replace drive" sends 10h with state 02h, then rewrites the
 configuration; "Rebuild drive" sends 16h, then polls 0Ch and 14h.
 
 ### 7.2 Configuration block (opcodes 06h/07h)
@@ -337,14 +339,14 @@ configuration; "Rebuild drive" sends 16h, then polls 0Ch and 14h.
 | 3364 + 12*j | 12 | Physical disk j = channel * 7 + target (14 entries) |
 
 System drive: byte 0 state (03h online, 04h critical, FFh offline), byte 1
-RAID level (0, 1 or 5), byte 2 number of arms, byte 3 zero; then eight
+RAID level (0, 1 or 5) with bit 7 set for write-back caching, byte 2 number of arms, byte 3 zero; then eight
 52-byte arm entries. Arm entry: byte 0 = 01h; bytes 1-3 hold the creation
 date (month, day, year) in the first arm only; then up to four 12-byte
 extents, of which DACMCF fills one: channel, target, two zero bytes, 32-bit
 start sector, 32-bit sector count.
 
 Physical disk: byte 0 present, byte 1 = F1h (meaning unknown), byte 3 state
-(00h dead, 02h write-only, 03h online, 10h presumably standby), bytes 8-11
+(00h dead, 02h write-only, 03h online, 10h hot spare), bytes 8-11
 size in sectors rounded down to a megabyte.
 
 A RAID 1 drive of two 63488-sector arms is shown as 31 MB and a RAID 5 of
@@ -367,9 +369,12 @@ targets 1-3 (bays 5-7), the IBM Server 95 wiring.
 - One missing disk is tolerated at levels 1 and 5. A configured disk that
   goes missing is recorded as dead and stays dead when it returns, until it
   is rebuilt. Rebuilds run to completion inside the command.
-- Not implemented: hot spares taking over automatically, background or
-  progress-reporting rebuilds, bad-block tables, the event log, Config2
-  settings, more than one extent per arm.
+- A hot spare takes over automatically from a dead member of a RAID 1 or
+  RAID 5 drive and is rebuilt at once.
+- Not implemented: background or progress-reporting rebuilds, bad-block
+  tables, the event log, Config2 settings (DACMCF reports "Change RAID
+  parameters" as unsupported), more than one extent per arm, write-back
+  caching (the flag is stored and ignored).
 
 ### 7.4 What has been tested (2026-12-31)
 
@@ -401,6 +406,21 @@ Seven disks (four on channel 0, three on channel 1), arrays made in DACMCF:
 | DACMCF Synchronize | "successfull" |
 | After rebuild | Files compare equal, including the one written while degraded; parity consistent |
 
+Later the same day, same machine:
+
+| Test | Result |
+|---|---|
+| Make the mirror bootable from inside FreeDOS (`sys`, `fdisk /ambr` with a classic boot record) and boot with no floppy | Boots from the RAID 1 array |
+| Same with the mirror's first disk removed | Boots; file copy verified |
+| OS/2 Warp 3 installation diskettes, Diskette 1 modified to load IBM's `IBMRAID.ADD` (no `IBMINT13.I13`) and start `CMD.EXE` | Driver loads; `dir` and `copy` on both arrays, using interrupt-driven and scatter/gather (83h) commands; files later compare equal under DOS |
+| DACMCF: define hot spare, with one mirror disk already dead | Spare takes over at the next start; array "Good", old disk "DDD" and unassigned; host check: spare identical to the surviving disk |
+| DACMCF: Drive information, Change write policy, Initialize, Delete array | All work; after deleting, the ROM reports one drive |
+| DACMCF: Change RAID parameters | "Selected option is not supported" (Config2 is refused) |
+
+The first OS/2 attempt trapped in the driver. Cause: its interrupt handler
+acknowledges the interrupt through control bit 6 and expects the line to
+drop then; the emulation kept it raised until the status acknowledge. Fixed.
+
 Outside the emulator, two stub harnesses link the C file against fake
 services under ASan/UBSan: one covers every command, the other runs about
 2000 random reads and writes per system drive against shadow copies across
@@ -414,9 +434,10 @@ normally. This is not a card issue.
 
 ### 7.5 Not done yet
 
-- DACMCF functions not exercised: hot-spare definition, delete array,
-  Initialize, Advanced functions, Drive information.
-- IBM's own `RAIDCF34.EXE`, and the OS/2, NT 3.1 and NetWare drivers.
-- Booting an operating system from an array (only data drives were tested).
+- A full OS/2 installation onto an array (only the driver was exercised from
+  the installation diskettes), and the NT 3.1 and NetWare drivers.
+- DACMCF: backup/restore configuration to diskette, Format drive.
+- IBM's own `RAIDCF34.EXE`; the Mylex `DMC960.ADD` (the IBM driver was used).
+- Background rebuild with progress, as described in 7.3.
 - EISA and PCI front ends.
 - The stub harnesses and automation scripts are not in the repository.

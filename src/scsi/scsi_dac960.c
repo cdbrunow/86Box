@@ -69,6 +69,7 @@
 #define ATTN_STATUS_ACK  0xd1
 
 #define CTRL_IRQ_ENABLE  0x01
+#define CTRL_IRQ_CLEAR   0x40
 #define STAT_COMPLETE    0x02
 
 /* Firmware opcodes, old (firmware 1.x/2.x) numbering. */
@@ -85,6 +86,7 @@
 #define CMD_START_DEVICE     0x10
 #define CMD_DEVICE_STATE_OLD 0x14
 #define CMD_REBUILD_ASYNC    0x16
+#define CMD_ERROR_TABLE      0x17
 #define CMD_WRITE_CONFIG2    0x3c
 #define CMD_READ_CONFIG2     0x3d
 #define CMD_READ_SG_OLD      0x82
@@ -166,6 +168,7 @@ typedef struct dac960_t {
     uint8_t       io_on;
     int8_t        irq;
     uint8_t       irq_raised;
+    uint8_t       irq_pending;
 
     uint8_t control;
     uint8_t status;
@@ -210,10 +213,12 @@ dac960_log(const char *fmt, ...)
 #    define dac960_log(fmt, ...)
 #endif
 
+static void dac960_scan(dac960_t *dev);
+
 static void
 dac960_update_irq(dac960_t *dev)
 {
-    const uint8_t want = (dev->status & STAT_COMPLETE) && (dev->control & CTRL_IRQ_ENABLE);
+    const uint8_t want = dev->irq_pending && (dev->control & CTRL_IRQ_ENABLE);
 
     if (dev->irq < 0)
         return;
@@ -240,6 +245,7 @@ dac960_post_next(dac960_t *dev)
     dev->q_count--;
 
     dev->status |= STAT_COMPLETE;
+    dev->irq_pending = 1;
     dac960_update_irq(dev);
 }
 
@@ -577,7 +583,7 @@ dac960_pd(dac960_t *dev, uint8_t chan, uint8_t targ)
    one, otherwise one per disk found. Done on demand rather than at start-up,
    because the disks may attach to the bus after the card does. */
 static void
-dac960_scan(dac960_t *dev)
+dac960_scan_map(dac960_t *dev)
 {
     uint8_t changed = 0;
 
@@ -703,11 +709,9 @@ dac960_cmd_read_config(dac960_t *dev, uint32_t addr)
  * works in the background and reports progress.
  */
 static uint16_t
-dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox)
+dac960_rebuild_disk(dac960_t *dev, uint8_t chan, uint8_t targ)
 {
-    const uint8_t chan = mbox[2];
-    const uint8_t targ = mbox[3];
-    const uint8_t id   = dac960_id(chan, targ);
+    const uint8_t id = dac960_id(chan, targ);
     uint8_t      *pd;
     uint8_t       buf[DAC_STRIPE * 512];
 
@@ -715,7 +719,7 @@ dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox)
         return STS_INVALID;
 
     pd = dac960_pd(dev, chan, targ);
-    dac960_scan(dev);
+    dac960_scan_map(dev);
     if (!pd[0] || (pd[3] == PD_ONLINE))
         return STS_REBUILD_ONLINE;
     if (!dac960_disk_present(dev, id))
@@ -762,9 +766,86 @@ dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox)
 
     pd[3] = PD_ONLINE;
     dac960_cfg_save(dev);
-    dac960_scan(dev);
+    dac960_scan_map(dev);
 
     return STS_OK;
+}
+
+/*
+ * A hot spare (a disk in standby) takes the place of a dead member of a
+ * redundant system drive: every arm that used the dead disk is pointed at
+ * the spare, which is then rebuilt and brought online. The dead disk stays
+ * in the table as dead and belongs to nothing.
+ */
+static void
+dac960_hot_spare(dac960_t *dev)
+{
+    for (uint8_t i = 0; i < dev->nsys; i++) {
+        const dac960_sd_t *sd = &dev->sd[i];
+
+        if (sd->state != SD_CRITICAL)
+            continue;
+
+        for (uint8_t k = 0; k < sd->narms; k++) {
+            const uint8_t chan = sd->arm[k].chan;
+            const uint8_t targ = sd->arm[k].targ;
+            uint32_t      need = 0;
+
+            if (sd->arm[k].ok || (chan >= DAC_CHANNELS) || (targ >= DAC_TARGETS) || (dac960_pd(dev, chan, targ)[3] != PD_DEAD))
+                continue;
+
+            /* The spare has to hold everything the dead disk held. */
+            for (uint8_t j = 0; j < dev->nsys; j++)
+                for (uint8_t m = 0; m < dev->sd[j].narms; m++)
+                    if ((dev->sd[j].arm[m].chan == chan) && (dev->sd[j].arm[m].targ == targ))
+                        need = MAX(need, dev->sd[j].arm[m].start + dev->sd[j].arm[m].size);
+
+            for (uint8_t s = 0; s < CFG_PD_COUNT; s++) {
+                uint8_t      *spare = &dev->cfg[CFG_PD_OFFSET + (s * CFG_PD_SIZE)];
+                const uint8_t sc    = s / DAC_TARGETS;
+                const uint8_t st    = s % DAC_TARGETS;
+
+                if (!spare[0] || (spare[3] != PD_STANDBY) || (dac960_disk_size(dev, dac960_id(sc, st)) < need))
+                    continue;
+
+                for (uint8_t j = 0; j < MIN(dev->cfg[0], DAC_MAX_SYSDRIVES); j++) {
+                    uint8_t *c = &dev->cfg[CFG_SD_OFFSET + (j * CFG_SD_SIZE)];
+
+                    for (uint8_t m = 0; m < MIN(c[2], DAC_MAX_ARMS); m++) {
+                        uint8_t *a = c + 4 + (m * CFG_ARM_SIZE);
+
+                        if ((a[4] == chan) && (a[5] == targ)) {
+                            a[4] = sc;
+                            a[5] = st;
+                        }
+                    }
+                }
+
+                dac960_log("DAC960: hot spare %d:%d takes over from %d:%d\n", sc, st, chan, targ);
+                spare[3] = PD_WRONLY;
+                dac960_cfg_save(dev);
+                if (dac960_rebuild_disk(dev, sc, st) != STS_OK)
+                    dac960_scan_map(dev);
+                /* The map has changed under this loop; start over. */
+                dac960_hot_spare(dev);
+                return;
+            }
+        }
+    }
+}
+
+static void
+dac960_scan(dac960_t *dev)
+{
+    dac960_scan_map(dev);
+    if (dev->cfg_valid)
+        dac960_hot_spare(dev);
+}
+
+static uint16_t
+dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox)
+{
+    return dac960_rebuild_disk(dev, mbox[2], mbox[3]);
 }
 
 static uint16_t
@@ -1007,6 +1088,15 @@ dac960_execute(dac960_t *dev)
         case CMD_WRITE_CONFIG2:
             status = STS_UNSUPPORTED;
             break;
+        case CMD_ERROR_TABLE: {
+            /* Four error counters for each channel and target. Disks here
+               never report errors, so they are all zero. */
+            const uint8_t zero[CFG_PD_COUNT * 4] = { 0 };
+
+            dma_bm_write(addr, zero, sizeof(zero), 1);
+            status = STS_OK;
+            break;
+        }
         case CMD_REBUILD_STAT:
             /* Rebuilds finish before their command does, so none is ever
                in progress; DACMCF then checks the disk's state instead. */
@@ -1046,6 +1136,7 @@ dac960_io_write(uint16_t port, uint8_t val, void *priv)
                 dev->ram[RAM_INIT_ERROR] = 0x00;
 
                 dev->status &= ~STAT_COMPLETE;
+                dev->irq_pending = 0;
                 dac960_update_irq(dev);
                 if (dev->q_count > 0)
                     timer_on_auto(&dev->timer, DAC_DELAY_US);
@@ -1055,6 +1146,12 @@ dac960_io_write(uint16_t port, uint8_t val, void *priv)
             break;
 
         case REG_CONTROL:
+            /* Bit 6 acknowledges the interrupt. The status stays readable
+               until the host sends ATTN_STATUS_ACK. OS/2's driver relies on
+               this: its handler writes 42h and returns, and acknowledges
+               the status later. */
+            if (val & CTRL_IRQ_CLEAR)
+                dev->irq_pending = 0;
             dev->control = val;
             dac960_update_irq(dev);
             break;
@@ -1111,8 +1208,9 @@ dac960_mem_write(uint32_t addr, uint8_t val, void *priv)
 static void
 dac960_soft_reset(dac960_t *dev)
 {
-    dev->control = 0x00;
-    dev->status  = 0x00;
+    dev->control     = 0x00;
+    dev->status      = 0x00;
+    dev->irq_pending = 0;
     dev->q_head  = 0;
     dev->q_count = 0;
     dev->nsys    = 0;
