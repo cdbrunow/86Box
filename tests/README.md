@@ -90,6 +90,11 @@ its start address was moved without the BIOS. It needs `nasm`, the ROM set and a
 with automation:
 `python3 tests/video/text_graphics_smoke.py --86box build/src/86Box --rompath <roms>`.
 
+`video/onboard_video_smoke.py` checks that a video card in a `pb450`, a board
+with video of its own, is the one that its BIOS starts: the card's own video BIOS
+at C0000h, and a picture. It needs the ROM set and a build with automation:
+`python3 tests/video/onboard_video_smoke.py --86box build/src/86Box --rompath <roms>`.
+
 # Cut serial wires
 
 `device/serial_cut_smoke.py` checks automation's `serial cut` in a headless
