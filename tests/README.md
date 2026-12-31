@@ -189,11 +189,15 @@ the mailbox and doorbells as a host sends them. It checks random I/O against
 shadow copies at RAID 0, 1 (two disks and the hybrid form) and 5, the parity
 and mirrors on the images, degraded operation, a stale disk staying dead,
 background rebuilds with I/O going on, a second disk lost or dying during a
-rebuild (the rebuild fails, the disk stays dead and the drive offline), a
-RAID 0 drive kept offline after a shared disk is rebuilt until it is
-recreated, a member of a critical drive that stops answering for a while
+rebuild (the rebuild fails, the disk stays dead and the drive offline), why
+a rebuild failed (0002h or 0004h), a RAID 0 drive that is offline while a
+disk of it is dead and back online, less that disk's share, once the disk
+has been rebuilt or set online with 10h, a RAID 5 that lost two members
+staying offline whatever the host writes, an FFh from the host not being
+kept, a member of a critical drive that stops answering for a while
 or reports a unit attention after it is put back in, hot-spare takeover,
-restarts, short, long and corrupt NVR files,
+spares kept back from a takeover that can't succeed,
+restarts, old, short, long and corrupt NVR files,
 arms of unequal size, a full completion queue, a short direct-CDB write, and
 random configurations and mailboxes. `dac960_tests [seed [rounds]]` picks the
 random seed and the number of fuzz rounds (1 and 20 by default). It does not

@@ -230,6 +230,8 @@ scsi_device_t scsi_devices[SCSI_BUS_MAX][SCSI_ID_MAX];
 typedef struct {
     int      present;
     int      fail; /* every command fails */
+    int      fail_read;  /* READ (10) fails */
+    int      fail_write; /* WRITE (10) fails */
     int      ua;   /* the next command reports a unit attention */
     uint32_t sectors;
     uint8_t *data;
@@ -318,6 +320,8 @@ scsi_device_command_phase0(scsi_device_t *d, uint8_t *cdb)
 
                 if ((((uint64_t) lba + n) > k->sectors) || (n == 0))
                     goto check;
+                if ((cdb[0] == 0x28) ? k->fail_read : k->fail_write)
+                    goto check;
                 setbuf_(d, n * 512);
                 k->pend_lba   = lba;
                 k->pend_n     = n;
@@ -370,7 +374,9 @@ static int fails;
 #define BUF       0x100000 /* guest buffer for data and replies */
 #define DSZ       20480    /* 10 MB disks */
 #define LOST      0xdead   /* no completion came back */
-#define ST_REBUILD_FAILED 0x0004
+#define ST_REBUILD_ONLINE  0x0002 /* asked to rebuild a disk that is not dead */
+#define ST_REBUILD_NO_SRC  0x0002 /* the drive is offline, or the other members can't be read */
+#define ST_REBUILD_NEW_BAD 0x0004 /* the disk being rebuilt is gone, too small or can't be written */
 #define ST_NONE_RUNNING   0x0105
 
 static dac960_t *dev;
@@ -383,6 +389,8 @@ disk_new(uint8_t id, uint32_t sectors)
     disks[id].data           = calloc(sectors, 512);
     disks[id].present        = 1;
     disks[id].fail           = 0;
+    disks[id].fail_read      = 0;
+    disks[id].fail_write     = 0;
     disks[id].ua             = 0;
     scsi_devices[0][id].type = SCSI_FIXED_DISK;
     if (commons[id] == NULL)
@@ -839,7 +847,7 @@ t_double_failure(uint8_t level, int n)
     disk_new(a, DSZ); /* blank replacement */
     CHECK(start_dev(a, PD_WRONLY) == 0, "%s: replace", name);
     st = rebuild(a, 1);
-    CHECK(st == ST_REBUILD_FAILED, "%s: 09h returns %04x, not 0004h", name, st);
+    CHECK(st == ST_REBUILD_NO_SRC, "%s: 09h returns %04x, not 0002h", name, st);
     CHECK(g_pd_state(a) == PD_DEAD, "%s: disk %02x after the rebuild, not dead", name, g_pd_state(a));
     CHECK(dev_state(a) == PD_DEAD, "%s: 14h reports %02x, not dead", name, dev_state(a));
     CHECK(g_sd_state(0) == SD_OFFLINE, "%s: drive %02x after the rebuild, not offline", name, g_sd_state(0));
@@ -849,7 +857,7 @@ t_double_failure(uint8_t level, int n)
     disk_new(b, DSZ);
     CHECK(start_dev(b, PD_WRONLY) == 0, "%s: replace the other", name);
     st = rebuild(b, 0);
-    CHECK((st == 0) || (st == ST_REBUILD_FAILED), "%s: 16h returns %04x", name, st);
+    CHECK(st == ST_REBUILD_NO_SRC, "%s: 16h returns %04x, not 0002h at once", name, st);
     for (int g = 0; (rebuild_stat() == 0) && (g < 100000); g++)
         fire(&dev->rb_timer);
     CHECK(dev_state(b) == PD_DEAD, "%s: after 16h, 14h reports %02x, not dead", name, dev_state(b));
@@ -931,10 +939,30 @@ t_rebuild_disk_pulled(void)
     printf("ok   disk pulled during its rebuild\n");
 }
 
-/* M2: a RAID 0 drive on the same disks as a RAID 1 or 5 drive. After one
-   disk is lost and rebuilt for the redundant drive, the RAID 0 drive stays
-   offline across restarts and rewrites of the configuration, until it is
-   deleted and created again. */
+/* A RAID 0 drive of n disks after the disk of one arm was replaced by a
+   blank one: every unit on the other arms holds what was written, every
+   unit on the replaced arm reads as zeros. Returns the number of units
+   that failed or differ. */
+static int
+verify_raid0_lost(int drive, int n, int lost_arm)
+{
+    static const uint8_t zero[DAC_STRIPE * 512];
+    int                  bad = 0;
+
+    for (uint32_t u = 0; u < (shsize[drive] / DAC_STRIPE); u++) {
+        const uint8_t *want = ((int) (u % n) == lost_arm) ? zero : (shadow[drive] + (size_t) u * DAC_STRIPE * 512);
+
+        if (rw(0, drive, u * DAC_STRIPE, DAC_STRIPE, NULL, rbuf) || memcmp(rbuf, want, DAC_STRIPE * 512))
+            bad++;
+    }
+    return bad;
+}
+
+/* M2, following the utility: a RAID 0 drive on the same disks as a RAID 1
+   or 5 drive. While the lost disk is dead or being rebuilt the RAID 0
+   drive is offline. Once the disk has been rebuilt for the redundant drive
+   it comes back online, with that disk's share of its data gone and the
+   rest intact, and stays so across restarts and rewrites. */
 static void
 t_shared_raid0(uint8_t level, int n)
 {
@@ -958,41 +986,58 @@ t_shared_raid0(uint8_t level, int n)
 
     disks[victim].present = 0;
     CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 offline after the loss", name);
+    CHECK(rw(0, 1, 0, 8, NULL, rbuf) != 0, "%s + RAID 0: RAID 0 reads refused after the loss", name);
     disk_new(victim, DSZ);
+    CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 offline with the dead disk back in", name);
     CHECK(start_dev(victim, PD_WRONLY) == 0, "%s + RAID 0: replace", name);
-    CHECK(rebuild(victim, 1) == 0, "%s + RAID 0: rebuild", name);
+    CHECK(rebuild(victim, 0) == 0, "%s + RAID 0: start the rebuild", name);
+    fire(&dev->rb_timer);
+    CHECK(dev->rb_active, "%s + RAID 0: rebuild still running part-way", name);
+    CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 %02x during the rebuild, not offline", name, g_sd_state(1));
+    CHECK(rw(0, 1, 0, 8, NULL, rbuf) != 0, "%s + RAID 0: RAID 0 reads refused during the rebuild", name);
+    run_rebuild();
+    CHECK(g_pd_state(victim) == PD_ONLINE, "%s + RAID 0: rebuilt disk online", name);
     CHECK(g_sd_state(0) == SD_ONLINE, "%s + RAID 0: redundant drive online", name);
     CHECK(verify_all(0) == 0, "%s + RAID 0: redundant drive's data", name);
-    CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 %02x after the rebuild, not offline", name, g_sd_state(1));
-    CHECK(rw(0, 1, 0, 8, NULL, rbuf) != 0, "%s + RAID 0: RAID 0 reads refused", name);
+    CHECK(raw_check(0) == 0, "%s + RAID 0: redundant drive's parity or mirror", name);
+    CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: RAID 0 %02x after the rebuild, not online", name, g_sd_state(1));
+    CHECK(verify_raid0_lost(1, n, n - 1) == 0, "%s + RAID 0: RAID 0 keeps the other disks' shares, the rebuilt disk's is blank", name);
 
     restart();
-    CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 back online after a restart", name);
+    CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: RAID 0 online after a restart", name);
+    CHECK(verify_raid0_lost(1, n, n - 1) == 0, "%s + RAID 0: RAID 0 data after a restart", name);
     CHECK(verify_all(0) == 0, "%s + RAID 0: redundant drive's data after a restart", name);
 
     /* The utility writes back what 07h gave it. */
     read_cfg();
     memcpy(block, gcfg, CFG_SIZE);
     CHECK(write_block(block) == 0, "%s + RAID 0: rewrite", name);
-    CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 back online after a rewrite", name);
+    CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: RAID 0 online after a rewrite", name);
 
-    /* A utility that sends 03h for every drive changes nothing either. */
+    /* An FFh from the host for it changes nothing. */
+    block[CFG_SD_OFFSET + CFG_SD_SIZE] = SD_OFFLINE;
+    CHECK(write_block(block) == 0, "%s + RAID 0: rewrite with FFh", name);
+    CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: RAID 0 offline after a rewrite with FFh", name);
+    restart();
+    CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: RAID 0 offline after a rewrite with FFh and a restart", name);
     block[CFG_SD_OFFSET + CFG_SD_SIZE] = SD_ONLINE;
-    CHECK(write_block(block) == 0, "%s + RAID 0: rewrite with 03h", name);
-    CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 back online after a rewrite with 03h", name);
 
     /* Nor does moving it to another slot, as deleting a drive before it
        would. */
     memcpy(swapped, block, CFG_SIZE);
     memcpy(&swapped[CFG_SD_OFFSET], &block[CFG_SD_OFFSET + CFG_SD_SIZE], CFG_SD_SIZE);
     memcpy(&swapped[CFG_SD_OFFSET + CFG_SD_SIZE], &block[CFG_SD_OFFSET], CFG_SD_SIZE);
-    swapped[CFG_SD_OFFSET] = SD_ONLINE;
     CHECK(write_block(swapped) == 0, "%s + RAID 0: swapped slots", name);
-    CHECK(g_sd_state(0) == SD_OFFLINE, "%s + RAID 0: RAID 0 back online after moving slot", name);
+    CHECK(g_sd_state(0) == SD_ONLINE, "%s + RAID 0: RAID 0 online in the other slot", name);
     CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: redundant drive in the other slot", name);
     CHECK(write_block(block) == 0, "%s + RAID 0: slots back", name);
 
-    /* Delete it, then create it again: it comes back, empty or not. */
+    /* It is an ordinary drive again. */
+    fill(1);
+    CHECK(verify_all(1) == 0, "%s + RAID 0: RAID 0 rewritten and read back", name);
+    CHECK(verify_all(0) == 0, "%s + RAID 0: redundant drive untouched by that", name);
+
+    /* Delete it, then create it again: still there. */
     block[0] = 1;
     memset(&block[CFG_SD_OFFSET + CFG_SD_SIZE], 0, CFG_SD_SIZE);
     CHECK(write_block(block) == 0, "%s + RAID 0: delete", name);
@@ -1002,30 +1047,331 @@ t_shared_raid0(uint8_t level, int n)
     CHECK(g_sd_state(1) == SD_ONLINE, "%s + RAID 0: RAID 0 %02x after being created again", name, g_sd_state(1));
     CHECK(rw(0, 1, 0, 8, NULL, rbuf) == 0, "%s + RAID 0: RAID 0 reads after being created again", name);
     CHECK(verify_all(0) == 0, "%s + RAID 0: redundant drive's data at the end", name);
+
+    /* A rebuild that fails brings nothing back: lose the disk again and a
+       second member of the redundant drive with it. */
+    if (n >= 3) {
+        disks[victim].present  = 0;
+        disks[ids7[0]].present = 0;
+        enquiry();
+        disk_new(victim, DSZ);
+        start_dev(victim, PD_WRONLY);
+        CHECK(rebuild(victim, 1) == ST_REBUILD_NO_SRC, "%s + RAID 0: rebuild with a second member gone", name);
+        CHECK(g_pd_state(victim) == PD_DEAD, "%s + RAID 0: disk dead after the failed rebuild", name);
+        CHECK(g_sd_state(0) == SD_OFFLINE, "%s + RAID 0: redundant drive offline after the failed rebuild", name);
+        CHECK(g_sd_state(1) == SD_OFFLINE, "%s + RAID 0: RAID 0 %02x after a failed rebuild, not offline", name, g_sd_state(1));
+        CHECK(rw(0, 1, 0, 8, NULL, rbuf) != 0, "%s + RAID 0: RAID 0 reads refused after a failed rebuild", name);
+    }
     printf("ok   %s + RAID 0 on the same disks\n", name);
 }
 
-/* M2, the plain case: a disk of a RAID 0 drive dies, is replaced and
-   "rebuilt". Nothing can restore its share, so the drive stays offline. */
+/* M2, the plain case: a disk of a RAID 0 drive dies and is replaced. The
+   drive is offline until the disk is online again; "rebuilding" it, which
+   has nothing to restore, or setting it online brings the drive back with
+   that disk's share blank. */
 static void
 t_raid0_disk_replaced(void)
 {
+    uint16_t st;
+
+    for (int how = 0; how < 2; how++) {
+        fresh();
+        disk_new(0, DSZ);
+        disk_new(1, DSZ);
+        cfg_clear();
+        cfg_sd(0, 0, 2, ids7, 0, DSZ);
+        cfg_write();
+        shadow_reset();
+        fill(0);
+        disks[1].present = 0;
+        CHECK(g_sd_state(0) == SD_OFFLINE, "RAID 0 offline after the loss");
+        disk_new(1, DSZ);
+        CHECK(g_sd_state(0) == SD_OFFLINE, "RAID 0 offline with a blank disk in the dead one's place");
+        if (how == 0) {
+            start_dev(1, PD_WRONLY);
+            CHECK(g_sd_state(0) == SD_OFFLINE, "RAID 0 offline while its disk is write-only");
+            st = rebuild(1, 1);
+            CHECK(st == 0, "09h on a RAID 0 disk returns %04x", st);
+        } else
+            CHECK(start_dev(1, PD_ONLINE) == 0, "10h 03h on a RAID 0 disk");
+        CHECK(g_pd_state(1) == PD_ONLINE, "RAID 0 disk %02x, not online (%d)", g_pd_state(1), how);
+        CHECK(g_sd_state(0) == SD_ONLINE, "RAID 0 %02x after its disk came back, not online (%d)", g_sd_state(0), how);
+        CHECK(verify_raid0_lost(0, 2, 1) == 0, "RAID 0 keeps the other disk's share (%d)", how);
+        restart();
+        CHECK(g_sd_state(0) == SD_ONLINE, "RAID 0 online after a restart (%d)", how);
+        CHECK(verify_raid0_lost(0, 2, 1) == 0, "RAID 0 data after a restart (%d)", how);
+    }
+    printf("ok   RAID 0 disk replaced, by a rebuild and by 10h 03h\n");
+}
+
+/* 10h with state 03h: the host sets a disk online. A RAID 0 drive whose
+   disk was only missing for a while comes back whole, also when it shares
+   the disk with a mirror. A RAID 1 or RAID 5 drive that lost two members
+   keeps its mark and stays offline. */
+static void
+t_made_online(void)
+{
+    const uint8_t pair[2] = { 3, 4 };
+
     fresh();
     disk_new(0, DSZ);
     disk_new(1, DSZ);
     cfg_clear();
-    cfg_sd(0, 0, 2, ids7, 0, DSZ);
+    cfg_sd(0, 1, 2, ids7, 0, DSZ / 2);
+    cfg_sd(1, 0, 2, ids7, DSZ / 2, DSZ / 2);
     cfg_write();
     shadow_reset();
     fill(0);
+    fill(1);
     disks[1].present = 0;
-    CHECK(g_sd_state(0) == SD_OFFLINE, "RAID 0 offline after the loss");
-    disk_new(1, DSZ);
-    start_dev(1, PD_WRONLY);
-    rebuild(1, 1);
-    CHECK(g_sd_state(0) == SD_OFFLINE, "RAID 0 %02x after its disk was replaced and rebuilt", g_sd_state(0));
-    CHECK(rw(0, 0, 0, 8, NULL, rbuf) != 0, "RAID 0 reads refused");
-    printf("ok   RAID 0 disk replaced\n");
+    CHECK(g_sd_state(1) == SD_OFFLINE, "made online: RAID 0 offline with a disk missing");
+    CHECK(g_sd_state(0) == SD_CRITICAL, "made online: mirror critical with a disk missing");
+    disks[1].present = 1; /* the same disk, nothing written meanwhile */
+    CHECK(g_pd_state(1) == PD_DEAD, "made online: the disk stays dead when it is back");
+    CHECK(g_sd_state(1) == SD_OFFLINE, "made online: RAID 0 offline while its disk is dead");
+    CHECK(start_dev(1, PD_ONLINE) == 0, "made online: 10h 03h");
+    CHECK(dev_state(1) == PD_ONLINE, "made online: 14h reports %02x", dev_state(1));
+    CHECK(g_sd_state(1) == SD_ONLINE, "made online: RAID 0 %02x, not online", g_sd_state(1));
+    CHECK(verify_all(1) == 0, "made online: RAID 0 data whole");
+    CHECK(g_sd_state(0) == SD_ONLINE, "made online: mirror online");
+    CHECK(verify_all(0) == 0, "made online: mirror data");
+    restart();
+    CHECK(g_sd_state(1) == SD_ONLINE, "made online: RAID 0 online after a restart");
+    CHECK(verify_all(1) == 0, "made online: RAID 0 data after a restart");
+
+    /* Two members of a RAID 5 gone, then both set online: it stays lost. */
+    setup_drive(5, 3);
+    disk_new(pair[0], DSZ);
+    disk_new(pair[1], DSZ);
+    disks[1].present = 0;
+    disks[2].present = 0;
+    CHECK(g_sd_state(0) == SD_OFFLINE, "made online: RAID 5 offline after losing two");
+    disks[1].present = 1;
+    disks[2].present = 1;
+    CHECK(start_dev(1, PD_ONLINE) == 0, "made online: 10h 03h on the first");
+    CHECK(start_dev(2, PD_ONLINE) == 0, "made online: 10h 03h on the second");
+    CHECK(g_pd_state(1) == PD_ONLINE && g_pd_state(2) == PD_ONLINE, "made online: both disks online");
+    CHECK(g_sd_state(0) == SD_OFFLINE, "made online: a RAID 5 that lost two members is %02x, not offline", g_sd_state(0));
+    CHECK(rw(0, 0, 0, 8, NULL, rbuf) != 0, "made online: its reads refused");
+    restart();
+    CHECK(g_sd_state(0) == SD_OFFLINE, "made online: still offline after a restart");
+    printf("ok   disks set online with 10h 03h\n");
+}
+
+/* Why a rebuild failed: 0002h when the drive it rebuilds into is offline
+   or the surviving members can't be read, 0004h when the disk being
+   rebuilt is gone, too small or can't be written. In every case the disk
+   ends dead and the drive, if it was critical, stays critical with its
+   data. */
+static void
+t_rebuild_codes(uint8_t level, int n)
+{
+    const char   *name   = level_name(level, n);
+    const uint8_t victim = ids7[n - 1];
+    const uint8_t other  = ids7[0];
+    uint16_t      st;
+
+    /* Not dead at all. */
+    setup_drive(level, n);
+    st = rebuild(other, 1);
+    CHECK(st == ST_REBUILD_ONLINE, "%s: 09h on an online disk returns %04x, not 0002h", name, st);
+    CHECK(g_pd_state(other) == PD_ONLINE, "%s: an online disk stays online", name);
+
+    /* The disk being rebuilt isn't there. */
+    disks[victim].present = 0;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: critical", name);
+    st = rebuild(victim, 1);
+    CHECK(st == ST_REBUILD_NEW_BAD, "%s: 09h with the disk gone returns %04x, not 0004h", name, st);
+    st = rebuild(victim, 0);
+    CHECK(st == ST_REBUILD_NEW_BAD, "%s: 16h with the disk gone returns %04x, not 0004h", name, st);
+
+    /* The replacement is too small for its share. */
+    disk_new(victim, DSZ / 2);
+    CHECK(start_dev(victim, PD_WRONLY) == 0, "%s: replace with a small disk", name);
+    st = rebuild(victim, 0);
+    CHECK(st == ST_REBUILD_NEW_BAD, "%s: 16h with a small disk returns %04x, not 0004h at once", name, st);
+    CHECK(!dev->rb_active, "%s: no rebuild running onto a small disk", name);
+    CHECK(g_pd_state(victim) == PD_DEAD, "%s: small disk %02x, not dead", name, g_pd_state(victim));
+    start_dev(victim, PD_WRONLY);
+    st = rebuild(victim, 1);
+    CHECK(st == ST_REBUILD_NEW_BAD, "%s: 09h with a small disk returns %04x, not 0004h", name, st);
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: still critical after the small disk", name);
+
+    /* The replacement can't be written. */
+    disk_new(victim, DSZ);
+    disks[victim].fail_write = 1;
+    CHECK(start_dev(victim, PD_WRONLY) == 0, "%s: replace with a disk that can't be written", name);
+    st = rebuild(victim, 1);
+    CHECK(st == ST_REBUILD_NEW_BAD, "%s: 09h with failing writes returns %04x, not 0004h", name, st);
+    CHECK(g_pd_state(victim) == PD_DEAD, "%s: unwritable disk %02x, not dead", name, g_pd_state(victim));
+    CHECK(dev_state(victim) == PD_DEAD, "%s: 14h reports the unwritable disk %02x", name, dev_state(victim));
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: still critical after the unwritable disk", name);
+    CHECK(verify_all(0) == 0, "%s: data after the unwritable disk", name);
+
+    /* A good replacement, but a surviving member can't be read. */
+    disk_new(victim, DSZ);
+    disks[other].fail_read = 1;
+    CHECK(start_dev(victim, PD_WRONLY) == 0, "%s: replace, with a member that can't be read", name);
+    st = rebuild(victim, 1);
+    CHECK(st == ST_REBUILD_NO_SRC, "%s: 09h with a member unreadable returns %04x, not 0002h", name, st);
+    CHECK(g_pd_state(victim) == PD_DEAD, "%s: disk %02x after the source failed, not dead", name, g_pd_state(victim));
+    disks[other].fail_read = 0;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "%s: still critical after the source failed", name);
+    CHECK(verify_all(0) == 0, "%s: data after the source failed", name);
+
+    /* The same through 16h: it starts, fails in the background, and a
+       09h for the same disk then reports why. */
+    disk_new(victim, DSZ);
+    disks[other].fail_read = 1;
+    start_dev(victim, PD_WRONLY);
+    CHECK(rebuild(victim, 0) == 0, "%s: 16h starts with a member unreadable", name);
+    run_rebuild();
+    CHECK(g_pd_state(victim) == PD_DEAD, "%s: background rebuild, disk not dead", name);
+    CHECK(rebuild_stat() == ST_NONE_RUNNING, "%s: 0Ch reports no rebuild running", name);
+    disks[other].fail_read = 0;
+
+    /* And with nothing in the way it works. */
+    start_dev(victim, PD_WRONLY);
+    st = rebuild(victim, 1);
+    CHECK(st == 0, "%s: 09h with nothing wrong returns %04x", name, st);
+    CHECK(g_sd_state(0) == SD_ONLINE, "%s: online after the good rebuild", name);
+    CHECK(verify_all(0) == 0, "%s: data after the good rebuild", name);
+    CHECK(raw_check(0) == 0, "%s: parity or mirror after the good rebuild", name);
+    printf("ok   %s, rebuild failure codes\n", name);
+}
+
+/* The lost-data mark is the card's own. An FFh from the host for a healthy
+   or new drive is not kept; the mark on a RAID 5 that lost two members
+   survives a rewrite with 03h and a restart, and goes when the drive is
+   deleted and created again. */
+static void
+t_host_ffh(void)
+{
+    uint8_t block[CFG_SIZE];
+    uint8_t made[CFG_SIZE];
+
+    setup_drive(1, 2);
+    read_cfg();
+    memcpy(block, gcfg, CFG_SIZE);
+    block[CFG_SD_OFFSET] = SD_OFFLINE;
+    CHECK(write_block(block) == 0, "host FFh: rewrite a healthy mirror with FFh");
+    CHECK(g_sd_state(0) == SD_ONLINE, "host FFh: healthy mirror %02x, not online", g_sd_state(0));
+    restart();
+    CHECK(g_sd_state(0) == SD_ONLINE, "host FFh: healthy mirror offline after a restart");
+    CHECK(verify_all(0) == 0, "host FFh: its data");
+
+    /* Created with FFh in the state byte, at each level. */
+    for (int lv = 0; lv < 3; lv++) {
+        static const uint8_t levels[3] = { 0, 1, 5 };
+
+        fresh();
+        for (int k = 0; k < 3; k++)
+            disk_new(ids7[k], DSZ);
+        cfg_clear();
+        cfg_sd(0, levels[lv], 3, ids7, 0, DSZ);
+        cfgb[CFG_SD_OFFSET] = SD_OFFLINE;
+        CHECK(cfg_write() == 0, "host FFh: create a level %d drive with FFh", levels[lv]);
+        CHECK(g_sd_state(0) == SD_ONLINE, "host FFh: new level %d drive %02x, not online", levels[lv], g_sd_state(0));
+        CHECK(rw(0, 0, 0, 8, NULL, rbuf) == 0, "host FFh: new level %d drive reads", levels[lv]);
+    }
+
+    /* A mirror offline only because a second member doesn't answer just
+       now: the utility reads FFh and writes it back. */
+    setup_drive(1, 2);
+    disks[1].present = 0;
+    enquiry();
+    disks[0].fail = 1;
+    CHECK(g_sd_state(0) == SD_OFFLINE, "host FFh: offline while the last member doesn't answer");
+    memcpy(block, gcfg, CFG_SIZE);
+    CHECK(write_block(block) == 0, "host FFh: write back what was read");
+    disks[0].fail = 0;
+    CHECK(g_sd_state(0) == SD_CRITICAL, "host FFh: %02x once the member answers, not critical", g_sd_state(0));
+    CHECK(verify_all(0) == 0, "host FFh: its data");
+
+    /* The card's own mark. */
+    setup_drive(5, 3);
+    memcpy(made, cfgb, CFG_SIZE);
+    disks[1].present = 0;
+    disks[2].present = 0;
+    CHECK(g_sd_state(0) == SD_OFFLINE, "own mark: RAID 5 offline after losing two");
+    disks[1].present = 1;
+    disks[2].present = 1;
+    read_cfg();
+    memcpy(block, gcfg, CFG_SIZE);
+    block[CFG_SD_OFFSET] = SD_ONLINE;
+    for (int id = 1; id <= 2; id++)
+        block[CFG_PD_OFFSET + (id * CFG_PD_SIZE) + 3] = PD_ONLINE;
+    CHECK(write_block(block) == 0, "own mark: rewrite with everything set to online");
+    CHECK(g_sd_state(0) == SD_OFFLINE, "own mark: lost RAID 5 %02x after a rewrite with 03h, not offline", g_sd_state(0));
+    restart();
+    CHECK(g_sd_state(0) == SD_OFFLINE, "own mark: lost RAID 5 online after a restart");
+    block[0] = 0;
+    memset(&block[CFG_SD_OFFSET], 0, CFG_SD_SIZE);
+    CHECK(write_block(block) == 0, "own mark: delete");
+    CHECK(write_block(made) == 0, "own mark: create again");
+    CHECK(g_sd_state(0) == SD_ONLINE, "own mark: recreated RAID 5 %02x, not online", g_sd_state(0));
+    printf("ok   FFh from the host and the card's own mark\n");
+}
+
+/* A hot spare is not spent where the rebuild can't succeed: the dead disk
+   is shared by a critical mirror and by a RAID 5 that has lost a second
+   member. Both spares stay in standby until the RAID 5 is deleted; then
+   one takes over. */
+static void
+t_spare_not_wasted(void)
+{
+    uint8_t block[CFG_SIZE];
+
+    fresh();
+    for (int k = 0; k < 3; k++)
+        disk_new(ids7[k], DSZ);
+    disk_new(9, DSZ);
+    disk_new(10, DSZ);
+    cfg_clear();
+    cfg_sd(0, 5, 3, ids7, 0, DSZ / 2);
+    cfg_sd(1, 1, 2, ids7, DSZ / 2, DSZ / 2);
+    cfg_spare(9);
+    cfg_spare(10);
+    cfg_write();
+    shadow_reset();
+    fill(0);
+    fill(1);
+
+    disks[1].present = 0;
+    disks[2].present = 0;
+    for (int look = 0; look < 4; look++)
+        enquiry();
+    CHECK(g_sd_state(0) == SD_OFFLINE, "spares: RAID 5 offline");
+    CHECK(g_sd_state(1) == SD_CRITICAL, "spares: mirror %02x, not critical", g_sd_state(1));
+    CHECK(!dev->rb_active, "spares: a rebuild started that can't succeed");
+    CHECK(g_pd_state(9) == PD_STANDBY, "spares: first spare %02x, not standby", g_pd_state(9));
+    CHECK(g_pd_state(10) == PD_STANDBY, "spares: second spare %02x, not standby", g_pd_state(10));
+    CHECK(verify_all(1) == 0, "spares: mirror data while critical");
+    restart();
+    enquiry();
+    CHECK(g_pd_state(9) == PD_STANDBY && g_pd_state(10) == PD_STANDBY, "spares: both in standby after a restart");
+
+    /* Delete the lost RAID 5: the mirror moves to the first slot. */
+    read_cfg();
+    memcpy(block, gcfg, CFG_SIZE);
+    memcpy(&block[CFG_SD_OFFSET], &gcfg[CFG_SD_OFFSET + CFG_SD_SIZE], CFG_SD_SIZE);
+    memset(&block[CFG_SD_OFFSET + CFG_SD_SIZE], 0, CFG_SD_SIZE);
+    block[0] = 1;
+    CHECK(write_block(block) == 0, "spares: delete the lost drive");
+    free(shadow[0]);
+    shadow[0] = shadow[1];
+    shsize[0] = shsize[1];
+    shadow[1] = NULL;
+    shsize[1] = 0;
+    enquiry();
+    CHECK(dev->rb_active == RB_STANDBY, "spares: no takeover once the lost drive is gone (%d)", dev->rb_active);
+    run_rebuild();
+    CHECK(g_sd_state(0) == SD_ONLINE, "spares: mirror %02x after the takeover, not online", g_sd_state(0));
+    CHECK(verify_all(0) == 0, "spares: mirror data after the takeover");
+    CHECK(raw_check(0) == 0, "spares: mirror halves after the takeover");
+    CHECK((g_pd_state(9) == PD_ONLINE) != (g_pd_state(10) == PD_ONLINE), "spares: exactly one spare used");
+    CHECK((g_pd_state(9) == PD_STANDBY) || (g_pd_state(10) == PD_STANDBY), "spares: the other still in standby");
+    printf("ok   hot spares kept back from a takeover that can't succeed\n");
 }
 
 /* A member that stops answering for a while, while another is dead: the
@@ -1173,7 +1519,26 @@ t_nvr(int rounds)
     CHECK(g_sd_state(0) == SD_ONLINE, "old-format file: drive online");
     CHECK(verify_all(0) == 0, "old-format file: data");
 
+    /* A file from a build that marked a lost RAID 0 drive with FFh: the
+       byte is ignored for a RAID 0 drive, kept for a mirror. */
+    fresh();
+    for (int k = 0; k < 4; k++)
+        disk_new(ids7[k], DSZ);
+    cfg_clear();
+    cfg_sd(0, 0, 2, ids7, 0, DSZ);
+    cfg_sd(1, 1, 2, &ids7[2], 0, DSZ);
+    cfgb[CFG_SD_OFFSET]               = SD_OFFLINE;
+    cfgb[CFG_SD_OFFSET + CFG_SD_SIZE] = SD_OFFLINE;
+    card_off();
+    write_nvr(cfgb, CFG_SIZE);
+    card_on();
+    CHECK(g_sd_state(0) == SD_ONLINE, "old file with FFh: RAID 0 %02x, not online", g_sd_state(0));
+    CHECK(rw(0, 0, 0, 8, NULL, rbuf) == 0, "old file with FFh: RAID 0 reads");
+    CHECK(g_sd_state(1) == SD_OFFLINE, "old file with FFh: mirror %02x, not offline", g_sd_state(1));
+    CHECK(nvr_size() == CFG_SIZE, "old file with FFh: the file is still %d bytes", CFG_SIZE);
+
     /* Too short: no configuration, each disk is a drive of its own. */
+    setup_drive(1, 2);
     card_off();
     write_nvr(file, CFG_SIZE - 1);
     card_on();
@@ -1213,7 +1578,7 @@ t_nvr(int rounds)
             fire(&dev->rb_timer);
         }
     }
-    printf("ok   NVR files: exact, old, short, empty, long, %d corrupt\n", rounds);
+    printf("ok   NVR files: exact, old, old with FFh, short, empty, long, %d corrupt\n", rounds);
 }
 
 /* Arms of unequal size: the rebuild covers the length the drive uses on
@@ -1501,9 +1866,15 @@ main(int argc, char **argv)
     t_failure_during_rebuild(1, 2);
     t_failure_during_rebuild(1, 3);
     t_rebuild_disk_pulled();
+    t_rebuild_codes(5, 3);
+    t_rebuild_codes(1, 2);
+    t_rebuild_codes(1, 3);
     t_shared_raid0(5, 3);
     t_shared_raid0(1, 2);
     t_raid0_disk_replaced();
+    t_made_online();
+    t_host_ffh();
+    t_spare_not_wasted();
     t_member_not_answering(5, 3);
     t_member_not_answering(1, 2);
     t_unit_attention();
