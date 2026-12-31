@@ -85,7 +85,8 @@ with automation and VDE:
 `video/text_graphics_smoke.py` checks that automation's `text` and `wait
 text` take a screen for graphics when a guest has set an SVGA card's
 registers itself, with the BIOS mode byte still at a text mode, and for text
-otherwise, on several video cards. It needs `nasm`, the ROM set and a build
+otherwise, on several video cards, and that they give what the card shows once
+its start address was moved without the BIOS. It needs `nasm`, the ROM set and a build
 with automation:
 `python3 tests/video/text_graphics_smoke.py --86box build/src/86Box --rompath <roms>`.
 

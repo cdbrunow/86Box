@@ -372,7 +372,7 @@ parse_hex_bytes(const char *s, uint8_t *out, int max)
     return s[0] ? -1 : n;
 }
 
-/* ---- Text screen, via the BIOS data area ---- */
+/* ---- Text screen, its size by the BIOS data area ---- */
 
 typedef struct {
     int      mode;
@@ -380,8 +380,12 @@ typedef struct {
     int      rows;
     int      cur_row;
     int      cur_col;
-    uint32_t base;
 } text_info_t;
+
+/* The screen text_info() found: characters and attributes. */
+#define TEXT_COLS_MAX 132
+#define TEXT_ROWS_MAX 60
+static uint8_t text_cells[TEXT_ROWS_MAX * TEXT_COLS_MAX * 2];
 
 /* Read guest memory for a client without charging the emulated CPU for it.
    Device handlers bill the CPU for each access: VGA charges its wait states
@@ -491,7 +495,8 @@ mem_access(int view, uint32_t addr, int width, int write, uint32_t *val)
 static int
 text_info(text_info_t *ti)
 {
-    int page;
+    int      page;
+    uint32_t base;
 
     ti->mode = peek_phys(0x449) & 0x7f;
     if ((ti->mode > 3) && (ti->mode != 7))
@@ -502,14 +507,19 @@ text_info(text_info_t *ti)
         return 0;
     ti->cols = peek_phys(0x44a) | (peek_phys(0x44b) << 8);
     ti->rows = peek_phys(0x484) + 1;
-    if ((ti->cols < 40) || (ti->cols > 132))
+    if ((ti->cols < 40) || (ti->cols > TEXT_COLS_MAX))
         ti->cols = 80;
-    if ((ti->rows < 25) || (ti->rows > 60))
+    if ((ti->rows < 25) || (ti->rows > TEXT_ROWS_MAX))
         ti->rows = 25;
+    if (svga_text_screen(ti->cols, ti->rows, text_cells, &ti->cur_row, &ti->cur_col))
+        return 1;
+
     page        = peek_phys(0x462) & 7;
     ti->cur_col = peek_phys(0x450 + (page * 2));
     ti->cur_row = peek_phys(0x451 + (page * 2));
-    ti->base    = ((ti->mode == 7) ? 0xb0000 : 0xb8000) + (peek_phys(0x44e) | (peek_phys(0x44f) << 8));
+    base        = ((ti->mode == 7) ? 0xb0000 : 0xb8000) + (peek_phys(0x44e) | (peek_phys(0x44f) << 8));
+    for (int i = 0; i < (ti->rows * ti->cols * 2); i++)
+        text_cells[i] = peek_phys(base + i);
     return 1;
 }
 
@@ -525,7 +535,7 @@ text_contains(const char *needle)
     /* Matches within a single row only. */
     for (int r = 0; r < ti.rows; r++) {
         for (int c = 0; c < ti.cols; c++)
-            line[c] = peek_phys(ti.base + (((r * ti.cols) + c) * 2));
+            line[c] = text_cells[((r * ti.cols) + c) * 2];
         line[ti.cols] = '\0';
         for (size_t c = 0; (c + nlen) <= (size_t) ti.cols; c++) {
             if (!memcmp(line + c, needle, nlen))
@@ -552,7 +562,7 @@ cmd_text(void)
               ti.mode, ti.cols, ti.rows, ti.cur_row, ti.cur_col);
     for (int r = 0; r < ti.rows; r++) {
         for (int c = 0; c < ti.cols; c++)
-            chars[c] = peek_phys(ti.base + (((r * ti.cols) + c) * 2));
+            chars[c] = text_cells[((r * ti.cols) + c) * 2];
         sb_printf(&resp, r ? ",\"" : "\"");
         sb_hex(&resp, chars, ti.cols);
         sb_printf(&resp, "\"");
@@ -560,7 +570,7 @@ cmd_text(void)
     sb_printf(&resp, "],\"attrs\":[");
     for (int r = 0; r < ti.rows; r++) {
         for (int c = 0; c < ti.cols; c++)
-            attrs[c] = peek_phys(ti.base + (((r * ti.cols) + c) * 2) + 1);
+            attrs[c] = text_cells[(((r * ti.cols) + c) * 2) + 1];
         sb_printf(&resp, r ? ",\"" : "\"");
         sb_hex(&resp, attrs, ti.cols);
         sb_printf(&resp, "\"");

@@ -13,6 +13,10 @@ once with each of several video cards. For each card:
     d  mode 13h and then mode 3 set through INT 10h: refused, then the screen
     e  a font being loaded in a text mode (graphics controller at A0000h):
        still a text mode
+    f  the start address and the cursor moved by the card's registers, the BIOS
+       not told, as Linux's console scrolls: `text` and `wait text` give what
+       the card shows, and the cursor where it is; BIOS mode 3 brings the
+       guest's screen back
 
 A CGA, which isn't an SVGA card and has no mode 13h, runs a only: its answers
 come from the BIOS mode byte alone.
@@ -147,6 +151,15 @@ def run(card, m):
     ok = m.request("text")["ok"]
     key(m, "t")
     report("e", ok and is_text(m))
+    key(m, "c")
+    cursor = m.request("text")["cursor"]
+    key(m, "s")
+    reply = m.request("text")
+    row = bytes.fromhex(reply["chars"][1])[:8]
+    ok = (row == b"SCROLLED" and reply["attrs"][1].startswith("1e" * 8) and reply["cursor"] == [1, 0]
+          and not is_text(m) and not matched(m) and m.request("wait text 200 SCROLLED")["matched"])
+    key(m, "c")
+    report("f", ok and cursor == [0, len(BANNER)] and is_text(m))
     return failed
 
 

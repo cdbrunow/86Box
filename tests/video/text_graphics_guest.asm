@@ -1,7 +1,7 @@
 ; text_graphics_guest.asm - a guest that changes video modes with and
 ; without the BIOS, as a boot sector.
 ;
-; Used by text_graphics_smoke.py (Carrier Detect fork work item F13).
+; Used by text_graphics_smoke.py (Carrier Detect fork work items F13 and F27).
 ;
 ;   g  mode 13h's registers written directly, as a display driver does: the
 ;      BIOS mode byte (0040:0049) stays 3
@@ -10,6 +10,9 @@
 ;   c  INT 10h mode 3
 ;   f  the graphics controller set up to load a font into plane 2, which text
 ;      programs do while the card stays in a text mode; `t` ends it
+;   s  "SCROLLED" written in the second line of the memory at B8000h + 8000,
+;      the card's start address moved there and its cursor put on the S, by
+;      the registers: the BIOS isn't told, as Linux's console doesn't
 ;
 ; Each key is answered with the letter at 0040:00F0 (the intra-application
 ; area) once it is done. The screen says "TEXTGFX READY".
@@ -40,6 +43,8 @@ start:
         je      .bios13
         cmp     al, 'c'
         je      .bios3
+        cmp     al, 's'
+        je      .scroll
         cmp     al, 'f'
         jne     .done
         mov     dx, 3CEh
@@ -52,6 +57,24 @@ start:
         jmp     .done
 .regs:
         call    setregs
+        jmp     .done
+.scroll:
+        mov     ax, 0B800h
+        mov     es, ax
+        mov     di, 8000 + 160
+        mov     si, moved
+        mov     cx, 8
+.char:  lodsb
+        stosb
+        mov     al, 1Eh
+        stosb
+        loop    .char
+        mov     dx, 3D4h
+        mov     cx, 4
+        mov     si, start4000
+.crtc:  lodsw
+        out     dx, ax
+        loop    .crtc
         jmp     .done
 .bios13:
         mov     ax, 0013h
@@ -128,6 +151,9 @@ indexed:
         ret
 
 banner: db      "TEXTGFX READY", 0
+moved:  db      "SCROLLED"
+start4000:                              ; CRTC 0Ch to 0Fh: 4000, 4080
+        db      0Ch, 0Fh, 0Dh, 0A0h, 0Eh, 0Fh, 0Fh, 0F0h
 
 regs3:  db      67h
         db      00h, 03h, 00h, 02h

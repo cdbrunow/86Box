@@ -106,6 +106,51 @@ svga_in_graphics_mode(void)
     return 0;
 }
 
+/* What the primary SVGA card shows in a text mode, by its own start address and
+   not by the BIOS's word for it: a system that drives the card itself, as Linux
+   does, moves that and tells the BIOS nothing. Fills in cols x rows characters
+   and attributes, and the cursor's place; one that is off the screen is given
+   as the first column of the row under it. Returns 0 without an SVGA card. */
+int
+svga_text_screen(int cols, int rows, uint8_t *cells, int *cur_row, int *cur_col)
+{
+    svga_t  *svga = svga_pri;
+    int      shift;
+    uint32_t cursor;
+
+    if (svga == NULL)
+        return 0;
+
+    /* As svga_poll() and svga_render_text_80() count: four to a character. */
+    shift  = !(svga->adv_flags & FLAG_NO_SHIFT3);
+    cursor = (((svga->crtc[0xe] << 8) | svga->crtc[0xf]) + ((svga->crtc[0xb] & 0x60) >> 5) + svga->ca_adj) << 2;
+
+    *cur_row = rows;
+    *cur_col = 0;
+    for (int r = 0; r < rows; r++) {
+        uint32_t memaddr = shift ? (svga->memaddr_latch << 2) : svga->memaddr_latch;
+
+        memaddr += r * (shift ? (svga->rowoffset << 3) : svga->rowoffset);
+        for (int c = 0; c < cols; c++, memaddr += 4) {
+            uint32_t addr;
+
+            memaddr &= svga->vram_display_mask;
+            if (svga->force_old_addr)
+                addr = (memaddr << 1) & svga->vram_display_mask;
+            else
+                addr = svga->remap_func(svga, memaddr) & svga->vram_display_mask;
+            *cells++ = svga->vram[addr];
+            *cells++ = svga->vram[(addr + 1) & svga->vram_display_mask];
+            if (memaddr == cursor) {
+                *cur_row = r;
+                *cur_col = c;
+            }
+        }
+    }
+
+    return 1;
+}
+
 void
 svga_set_poll(svga_t *svga)
 {
