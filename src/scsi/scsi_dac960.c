@@ -816,7 +816,9 @@ dac960_cmd_read_config(dac960_t *dev, uint32_t addr)
  */
 
 /* Move to the next arm that needs rebuilding, starting from the current
-   position. Returns 0 when there is none left. */
+   position. Returns 1 if there is one, 0 when none is left, and -1 if one
+   is left that cannot be rebuilt because its system drive has lost a
+   second member: the disk must not come online with nothing restored. */
 static int
 dac960_rebuild_next(dac960_t *dev)
 {
@@ -825,8 +827,16 @@ dac960_rebuild_next(dac960_t *dev)
     for (; dev->rb_sd < dev->nsys; dev->rb_sd++, dev->rb_arm = 0, dev->rb_row = 0) {
         const dac960_sd_t *sd = &dev->sd[dev->rb_sd];
 
-        if (((sd->level != 1) && (sd->level != 5)) || (sd->state == SD_OFFLINE))
+        if ((sd->level != 1) && (sd->level != 5))
             continue; /* nothing can restore a striped drive's share */
+
+        if (sd->state == SD_OFFLINE) {
+            for (uint8_t k = 0; k < sd->narms; k++) {
+                if ((sd->arm[k].id == id) && !sd->arm[k].ok)
+                    return -1;
+            }
+            continue;
+        }
 
         for (; dev->rb_arm < sd->narms; dev->rb_arm++, dev->rb_row = 0) {
             const dac960_arm_t *arm = &sd->arm[dev->rb_arm];
@@ -862,8 +872,10 @@ dac960_rebuild_step(dac960_t *dev, uint32_t rows)
         uint8_t             n;
         uint32_t            sect;
 
-        if (!dac960_rebuild_next(dev)) {
-            dac960_rebuild_end(dev, 1);
+        const int more = dac960_rebuild_next(dev);
+
+        if (more <= 0) {
+            dac960_rebuild_end(dev, more == 0);
             return;
         }
 
@@ -944,6 +956,19 @@ dac960_rebuild_start(dac960_t *dev, uint8_t chan, uint8_t targ, uint8_t reason)
     dev->rb_sd     = 0;
     dev->rb_arm    = 0;
     dev->rb_row    = 0;
+
+    /* Refuse at once if there is nothing to rebuild it from. */
+    if (dac960_rebuild_next(dev) < 0) {
+        dev->rb_active = 0;
+        pd[3]          = PD_DEAD;
+        dac960_cfg_save(dev);
+        dac960_scan_map(dev);
+        return STS_REBUILD_FAILED;
+    }
+    dev->rb_sd  = 0;
+    dev->rb_arm = 0;
+    dev->rb_row = 0;
+
     dac960_log("DAC960: rebuild of %d:%d started\n", chan, targ);
     timer_on_auto(&dev->rb_timer, DAC_REBUILD_US);
 
@@ -1057,7 +1082,7 @@ dac960_cmd_rebuild_stat(dac960_t *dev, uint32_t addr)
         return STS_INVALID;
 
     dac960_scan_map(dev);
-    if (!dac960_rebuild_next(dev))
+    if (dac960_rebuild_next(dev) <= 0)
         return STS_INVALID;
 
     rows = dev->sd[dev->rb_sd].arm[dev->rb_arm].size / DAC_STRIPE;
