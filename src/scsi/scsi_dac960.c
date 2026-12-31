@@ -100,8 +100,11 @@
 #define STS_CHECK_CONDITION 0x0002
 #define STS_NO_DEVICE       0x000e
 #define STS_NO_CONFIG       0x0002
+/* Why a rebuild did not happen or did not finish. The first two share a
+   number in the firmware, as Linux's tables of it show. */
 #define STS_REBUILD_ONLINE  0x0002 /* the disk is not dead */
-#define STS_REBUILD_FAILED  0x0004
+#define STS_REBUILD_NO_SRC  0x0002 /* its drive is offline, or the other members can't be read */
+#define STS_REBUILD_NEW_BAD 0x0004 /* the disk being rebuilt is gone, too small or can't be written */
 #define STS_REBUILD_BUSY    0x0106 /* another rebuild is running */
 #define STS_UNSUPPORTED     0x0104 /* DACMCF accepts this for Config2 */
 #define STS_INVALID         0x0105
@@ -218,6 +221,7 @@ typedef struct dac960_t {
     uint8_t    rb_sd;
     uint8_t    rb_arm;
     uint32_t   rb_row;
+    uint16_t   rb_status; /* why the last rebuild failed */
     pc_timer_t rb_timer;
 
     pc_timer_t timer;
@@ -913,8 +917,10 @@ dac960_rebuild_next(dac960_t *dev)
 {
     const uint8_t id = dac960_id(dev->rb_chan, dev->rb_targ);
 
-    if (!dac960_disk_present(dev, id))
+    if (!dac960_disk_present(dev, id)) {
+        dev->rb_status = STS_REBUILD_NEW_BAD;
         return -1;
+    }
 
     for (; dev->rb_sd < dev->nsys; dev->rb_sd++, dev->rb_arm = 0, dev->rb_row = 0) {
         const dac960_sd_t *sd = &dev->sd[dev->rb_sd];
@@ -924,8 +930,10 @@ dac960_rebuild_next(dac960_t *dev)
 
         if (sd->state == SD_OFFLINE) {
             for (uint8_t k = 0; k < sd->narms; k++) {
-                if ((sd->arm[k].id == id) && !sd->arm[k].ok)
+                if ((sd->arm[k].id == id) && !sd->arm[k].ok) {
+                    dev->rb_status = STS_REBUILD_NO_SRC;
                     return -1;
+                }
             }
             continue;
         }
@@ -935,8 +943,11 @@ dac960_rebuild_next(dac960_t *dev)
 
             if ((arm->id != id) || arm->ok)
                 continue;
-            if (!arm->wr)
+            if (!arm->wr) {
+                /* Too small for its share, or no longer write-only. */
+                dev->rb_status = STS_REBUILD_NEW_BAD;
                 return -1;
+            }
             if (dev->rb_row < (sd->used / DAC_STRIPE))
                 return 1;
         }
@@ -948,6 +959,8 @@ dac960_rebuild_next(dac960_t *dev)
 static void
 dac960_rebuild_end(dac960_t *dev, int ok)
 {
+    if (ok)
+        dev->rb_status = STS_OK;
     dac960_pd(dev, dev->rb_chan, dev->rb_targ)[3] = ok ? PD_ONLINE : PD_DEAD;
     dev->rb_active = 0;
     timer_disable(&dev->rb_timer);
@@ -982,6 +995,7 @@ dac960_rebuild_step(dac960_t *dev, uint32_t rows)
 
         if (sd->level == 5) {
             if (dac960_r5_xor_others(dev, sd, dev->rb_arm, dev->rb_arm, sect, DAC_STRIPE, buf)) {
+                dev->rb_status = STS_REBUILD_NO_SRC;
                 dac960_rebuild_end(dev, 0);
                 return;
             }
@@ -994,12 +1008,14 @@ dac960_rebuild_step(dac960_t *dev, uint32_t rows)
                 continue;
             }
             if (dac960_arm_io(dev, &sd->arm[twin % n], (twin / n) * DAC_STRIPE, DAC_STRIPE, buf, 0)) {
+                dev->rb_status = STS_REBUILD_NO_SRC;
                 dac960_rebuild_end(dev, 0);
                 return;
             }
         }
 
         if (dac960_disk_io(dev, arm->id, arm->start + sect, DAC_STRIPE, buf, 1)) {
+            dev->rb_status = STS_REBUILD_NEW_BAD;
             dac960_rebuild_end(dev, 0);
             return;
         }
@@ -1038,7 +1054,7 @@ dac960_rebuild_start(dac960_t *dev, uint8_t chan, uint8_t targ, uint8_t reason)
     if (!pd[0] || (pd[3] == PD_ONLINE))
         return STS_REBUILD_ONLINE;
     if (!dac960_disk_present(dev, id))
-        return STS_REBUILD_FAILED;
+        return STS_REBUILD_NEW_BAD;
 
     if (pd[3] != PD_WRONLY) {
         pd[3] = PD_WRONLY;
@@ -1059,7 +1075,7 @@ dac960_rebuild_start(dac960_t *dev, uint8_t chan, uint8_t targ, uint8_t reason)
         pd[3]          = PD_DEAD;
         dac960_cfg_save(dev);
         dac960_scan_map(dev);
-        return STS_REBUILD_FAILED;
+        return dev->rb_status;
     }
     dev->rb_sd  = 0;
     dev->rb_arm = 0;
@@ -1151,7 +1167,12 @@ dac960_scan(dac960_t *dev)
         dac960_hot_spare(dev);
 }
 
-/* Opcode 09h waits for the rebuild; 16h starts it and returns. */
+/* Opcode 09h waits for the rebuild; 16h starts it and returns. A rebuild
+   that fails says why, in the terms Linux's driver gives the two codes:
+   0002h when the system drive being rebuilt into has gone offline or the
+   surviving members can't be read, 0004h when the disk being rebuilt is
+   gone, too small or can't be written. DACMCF itself only tells zero from
+   non-zero and judges the outcome by the disk's state (14h). */
 static uint16_t
 dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox, int wait)
 {
@@ -1163,7 +1184,7 @@ dac960_cmd_rebuild(dac960_t *dev, const uint8_t *mbox, int wait)
     while (dev->rb_active)
         dac960_rebuild_step(dev, DAC_REBUILD_ROWS);
 
-    return (dac960_pd(dev, mbox[2], mbox[3])[3] == PD_ONLINE) ? STS_OK : STS_REBUILD_FAILED;
+    return (dac960_pd(dev, mbox[2], mbox[3])[3] == PD_ONLINE) ? STS_OK : dev->rb_status;
 }
 
 /* Opcode 0Ch: which system drive is being rebuilt, its size, and how many
