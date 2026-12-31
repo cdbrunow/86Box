@@ -191,7 +191,9 @@ and mirrors on the images, degraded operation, a stale disk staying dead,
 background rebuilds with I/O going on, a second disk lost or dying during a
 rebuild (the rebuild fails, the disk stays dead and the drive offline), a
 RAID 0 drive kept offline after a shared disk is rebuilt until it is
-recreated, hot-spare takeover, restarts, short, long and corrupt NVR files,
+recreated, a member of a critical drive that stops answering for a while
+or reports a unit attention after it is put back in, hot-spare takeover,
+restarts, short, long and corrupt NVR files,
 arms of unequal size, a full completion queue, a short direct-CDB write, and
 random configurations and mailboxes. `dac960_tests [seed [rounds]]` picks the
 random seed and the number of fuzz rounds (1 and 20 by default). It does not
